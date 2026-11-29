@@ -6,7 +6,9 @@
 set -e
 cd "$(dirname "$0")/.."
 TARGET="${1:-all}"
-KEY="-i /c/Users/admin/.ssh/id_ed25519 -o UserKnownHostsFile=/c/Users/admin/.ssh/known_hosts -o BatchMode=yes -o ConnectTimeout=40"
+# 密钥默认用当前 Windows 用户的 .ssh/id_ed25519（换开发机后用户名不同），可用 STOCK_REPLAY_SSH_KEY 覆盖
+if [ -n "$USERPROFILE" ] && command -v cygpath >/dev/null 2>&1; then SSH_DIR="$(cygpath -u "$USERPROFILE")/.ssh"; else SSH_DIR="$HOME/.ssh"; fi
+KEY="-i ${STOCK_REPLAY_SSH_KEY:-$SSH_DIR/id_ed25519} -o UserKnownHostsFile=$SSH_DIR/known_hosts -o BatchMode=yes -o ConnectTimeout=40"
 ALIYUN="ssh $KEY root@47.117.105.254"
 # 软路由经阿里云 frp 跳转（frpc 把软路由 22 端口映射到阿里云 127.0.0.1:6000，公网不开放）；主机密钥按软路由的 Tailscale 地址校验
 router_ssh() { ssh $KEY -o ServerAliveInterval=15 -o HostKeyAlias=100.117.121.112 -o "ProxyCommand=ssh $KEY -W 127.0.0.1:6000 root@47.117.105.254" root@router "$@"; }
