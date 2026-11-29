@@ -31,6 +31,7 @@
     "review-judge": "node review-judge.js",
     "yijiner-cases": "node yijiner-cases.js",
     "download:r2": "node download-r2.js",
+    "r2-mirror": "node r2-mirror.js",
     "upload": "node upload-r2.js",
     "restore:r2-layout": "node restore-r2-layout.js",
     "test": "echo \"Error: no test specified\" && exit 1"

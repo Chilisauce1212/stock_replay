@@ -14,3 +14,6 @@ reports/
 
 # R2 读取缓存（r2-storage.js，按 ETag 校验）
 .r2-cache/
+
+# R2 本地镜像（r2-mirror.js 同步下来的数据和历史版本）
+.r2-mirror/

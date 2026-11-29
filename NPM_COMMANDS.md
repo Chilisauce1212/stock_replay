@@ -872,3 +872,21 @@ node watch-sync.js --once     # 只读一次同花顺自选并同步，测试用
 - 软路由 cron 交易日 9:14 跑 `deploy/run-watch-sync.sh`，15:01 自己退出，日志 `reports/watch-sync-YYYYMMDD.log`。每分钟用 `watch-alerts.js` 的 `fetchWatchlist` 读同花顺自选，POST 到阿里云 ai-bark（`.env` 的 `WATCH_SYNC_URL`、`WATCH_SYNC_TOKEN`，口令不要提交、不要打印）。读自选失败、同步连续 5 次失败时用 `notify` 推一次。
 - 盯盘规则和推送由 ai-bark 做，规则以 ai-bark 的 `src/watch.js` 为准，改门槛去改那边。`watch-alerts.js` 的盯盘部分不再运行，只是被 `watch-sync.js` 引用，不能删。
 - 退回软路由自己盯盘：把 cron 和 `deploy/router-setup.sh` 里的 `run-watch-sync.sh` 换回 `run-watch.sh`，两边不要同时跑，否则每条提醒推两遍。
+
+## 32. R2 本地镜像（家里的笔记本，2026-11-30 起）
+
+笔记本一直开着、硬盘大，网站直接跑在上面。为了打开页面时不用每次去问 R2，`r2-mirror.js` 在后台把网站要读的目录同步到本机 `.r2-mirror/`：
+
+```bash
+npm run r2-mirror              # 一直运行，每 60 秒和 R2 比对一次（列目录比 ETag，变了才下载）
+npm run r2-mirror -- --once    # 只同步一次
+npm run r2-mirror -- --status  # 看镜像有多少文件、最近一次成功同步的时间
+```
+
+- 同步的目录：`daily-review/`、`test-cases/`、`news-calendar/`、`limit-up-cycle/`、`convertible-bonds/`（约 165 MB）。`backups/`、`state/`、`run-status/` 和根目录的 `favorites.json` 不镜像。
+- 只下载、不上传：它从不写 R2。R2 被任何机器改了（每日更新、网页上的操作、阿里云兜底），下一轮就拉下来；想马上同步就在 `.r2-mirror/` 下建一个空文件 `.sync-now`。
+- 网站怎么用它：启动时设 `R2_LOCAL_MIRROR=1`，`r2-storage.js` 的 `readJson`、`listJsonKeys` 遇到上面这些目录就直接读本地。写入不变，照常直接写 R2，写成功后顺手把内容放进镜像。
+- 镜像失效时自动退回：超过 10 分钟（`R2_MIRROR_STALE_MIN`）没有成功同步过，`r2-storage.js` 就当镜像不存在，照原来的办法读 R2。所以 `r2-mirror` 停了不会让网站读到旧数据。
+- 被新版本替换或 R2 上已删除的旧文件挪进 `.r2-mirror/.history/<时间>/`，留 30 天。一轮里要删掉某个目录一半以上的文件时不动手、只在日志里报警（多半是列目录出了问题）。
+- 软路由、阿里云、Render 不设 `R2_LOCAL_MIRROR`，行为和以前完全一样。
+- 笔记本上这两个进程（网站和 `r2-mirror`）由 `D:\workspace\autostart` 统一启动和守护，不在本仓库里。

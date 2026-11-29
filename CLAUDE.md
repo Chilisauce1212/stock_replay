@@ -9,7 +9,7 @@
 - **每次 `git push` 前单独问用户**，上一次同意不延续；「提交」≠ 推送。部署（`deploy/deploy.sh`）也是对外操作，先说清楚再做。
 - 凭据文件不提交、不打印内容、不贴进对话或记忆（见下面「不进 git 的文件」）。
 - 9222 端口的 Chrome 属于别的程序，**不要连**（连上会卡住它）；本项目的专用有界面 Chrome 是 **9223**。不截桌面截图。
-- 用户自己开的本地网站服务在 **3000** 端口，不要动它；自己测试用 **3100**（`PORT=3100 node server.js`），测完关掉。
+- 开发机（家里的笔记本 alien-server）上 **3000** 端口是常驻的网站服务（对外 `https://stock.onecontext.cloud`，由 `D:\workspace\autostart` 守护），不要随手停它；改了 `server.js` 或它用到的模块后用 `autostart restart stock-replay` 重启。自己测试用 **3100**（`PORT=3100 node server.js`），测完关掉。
 - 改软路由的 `stock-replay` 容器、系统配置、OpenClash、网络和防火墙前先问用户；阿里云上还有用户别的服务（new-api、nginx、yicijing-usage、cloudflared、ai-bark、Bark 调试页），不要动。
 - 花钱的操作（大模型批量判断、重跑大量新闻）先估算费用、问用户；费用如实报告。
 - 指标用市场通用口径：**涨停 = 收盘封死**（同花顺/问财涨停池口径），「收盘价等于涨停价但没封死」不算。新定义特征先确认是不是通用口径。
@@ -31,7 +31,7 @@ A 股打板复盘工具：生成「一进二」等回测用例和每日复盘数
 | --- | --- | --- |
 | 家里软路由 `/mnt/sata2-4/stock_replay`（Docker 容器 `stock-replay`，node:20） | **做主**：交易日 21:00 跑每日更新 | cron `docker exec stock-replay sh /app/deploy/run-daily.sh` |
 | 阿里云 `/root/stock_replay` | **兜底**：22:30 systemd 定时器；21:15 watchdog 查软路由有没有开始；Bark 调试页 | `stock-replay-daily.timer` / `stock-replay-watchdog.timer` / `stock-replay-bark-debug.service` |
-| 开发机（Windows） | 写代码、做分析、浏览器实测；**不跑每日更新** | — |
+| 开发机（Windows，家里的笔记本） | 写代码、做分析、浏览器实测；常驻网站（3000 端口）和 R2 本地镜像（`r2-mirror.js`，见 `NPM_COMMANDS.md` 第 32 节）；**目前不跑每日更新** | `D:\workspace\autostart` 里的 `stock-replay`、`r2-mirror` |
 
 - 主备不会重复跑：`run-coordinator.js` 在 R2 `run-status/<交易日>.json` 抢运行标记，2 分钟心跳，15 分钟没心跳算挂（`--stale-minutes` 可调）；共享缓存经 `state-sync.js` 增量同步（R2 `state/v2/`）。跑完 Bark 推送一句话结果。
 - 查每日更新：先看软路由 `reports/daily-update-YYYYMMDD.log`（末尾 `__DONE__ 退出码 N`），再看阿里云。汇总全 ✓ 也要搜 `!!!` 和「后续步骤有 N 项失败」（自由流通市值失败不会让汇总变 ✗）。
@@ -55,7 +55,7 @@ A 股打板复盘工具：生成「一进二」等回测用例和每日复盘数
 
 4. 9223 专用 Chrome：用单独的用户数据目录启动有界面 Chrome，`--remote-debugging-port=9223`；`npm run wencai-login` 会打开它，登录问财后把登录状态导出到 `reports/wencai-state.json`，再 scp 到软路由和阿里云的 `reports/`。问财登录状态会过期，日志出现「问财要求登录」或「问财登录 N 天后过期」时重做。
 5. 需要本地数据时 `npm run download:r2`（下载到 `test-cases/`、`daily-review/`）。
-6. 本地看页面：用户自己开 3000；测试用 `PORT=3100 node server.js`，playwright 无头浏览器验证，测完关掉。
+6. 本地看页面：常驻服务在 3000；测试用 `PORT=3100 node server.js`，playwright 无头浏览器验证，测完关掉。
 
 ## 改代码的坑
 

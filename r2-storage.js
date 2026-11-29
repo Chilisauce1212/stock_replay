@@ -181,6 +181,63 @@ function writeCache(key, etag, text) {
   }
 }
 
+// 本地镜像（2026-11-30 加，家里的笔记本用）：r2-mirror.js 一直在后台把下面这些目录从 R2 同步到 .r2-mirror/。
+// 设了 R2_LOCAL_MIRROR=1 的进程读这些目录时直接读本地文件，连 HEAD 都不发；列目录也用本地的索引。
+// 镜像超过 R2_MIRROR_STALE_MIN 分钟（默认 10）没有成功同步过（r2-mirror 没在跑、R2 连不上）就当它不存在，照原来的办法读 R2。
+// 写入不变：照常直接写 R2，写成功后顺手把内容放进镜像，这样刚写完马上读也是新的。没设这个变量的机器完全不受影响
+const MIRROR_ON = /^(1|true)$/i.test(process.env.R2_LOCAL_MIRROR || '') && !FORCE_LOCAL;
+const MIRROR_DIR = process.env.R2_MIRROR_DIR || path.join(__dirname, '.r2-mirror');
+const MIRROR_PREFIXES = ['daily-review/', 'test-cases/', 'news-calendar/', 'limit-up-cycle/', 'convertible-bonds/'];
+const MIRROR_STALE_MS = (Number(process.env.R2_MIRROR_STALE_MIN) || 10) * 60e3;
+const mirrored = key => MIRROR_PREFIXES.some(prefix => key.startsWith(prefix));
+const mirrorFile = key => path.join(MIRROR_DIR, ...key.split('/'));
+let mirrorState = { checkedAt: 0, fresh: false, index: {}, indexMtime: 0 };
+
+// 镜像现在能不能用；能用时返回索引（R2 路径 → { etag, size, modified }）。状态和索引最多 2 秒读一次盘
+function mirrorIndex() {
+  if (!MIRROR_ON) return null;
+  if (Date.now() - mirrorState.checkedAt > 2000) {
+    mirrorState.checkedAt = Date.now();
+    try {
+      const status = JSON.parse(fs.readFileSync(path.join(MIRROR_DIR, '.status.json'), 'utf8'));
+      mirrorState.fresh = Date.now() - Date.parse(status.lastOkAt || 0) < MIRROR_STALE_MS;
+      const indexFile = path.join(MIRROR_DIR, '.index.json');
+      const mtime = fs.statSync(indexFile).mtimeMs;
+      if (mtime !== mirrorState.indexMtime) {
+        mirrorState.index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+        mirrorState.indexMtime = mtime;
+      }
+    } catch {
+      mirrorState.fresh = false;
+    }
+  }
+  return mirrorState.fresh ? mirrorState.index : null;
+}
+
+function mirrorRead(key) {
+  if (!mirrored(key)) return null;
+  const index = mirrorIndex();
+  if (!index || !index[key]) return null;
+  try {
+    return fs.readFileSync(mirrorFile(key), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+// 写 R2 成功后把同样的内容放进镜像。索引由 r2-mirror 维护：它下一轮发现文件内容和 R2 的 ETag 一致，只更新索引、不重新下载
+function mirrorPut(key, body) {
+  if (!MIRROR_ON || !mirrored(key)) return;
+  try {
+    const file = mirrorFile(key);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(`${file}.writing`, body, 'utf8');
+    fs.renameSync(`${file}.writing`, file);
+  } catch {
+    // 镜像写不进去不影响写 R2 本身，r2-mirror 下一轮会补上
+  }
+}
+
 const isMissing = error => error.name === 'NoSuchKey' || error.name === 'NotFound' || error.$metadata?.httpStatusCode === 404;
 
 // 对象的 ETag 和自定义元数据；不存在返回 null
@@ -195,6 +252,8 @@ async function headObject(key) {
 }
 
 async function readObjectText(key) {
+  const local = mirrorRead(key);
+  if (local !== null) return local;
   assertConfigured();
   const head = await headObject(key);
   if (!head) throw Object.assign(new Error(`R2 没有 ${key}`), { name: 'NoSuchKey' });
@@ -234,6 +293,7 @@ async function writeJson(key, value, { allowShrink = false } = {}) {
   const head = await headObject(key);
   if (head && head.etag === md5Of(body)) {
     writeCache(key, head.etag, body);
+    mirrorPut(key, body);
     return false;
   }
   if (head) {
@@ -258,6 +318,7 @@ async function writeJson(key, value, { allowShrink = false } = {}) {
     ...(Array.isArray(value) && { Metadata: { count: String(value.length) } }),
   }));
   writeCache(key, cleanEtag(response.ETag), body);
+  mirrorPut(key, body);
   return true;
 }
 
@@ -297,6 +358,8 @@ async function pruneBackups(days = 30) {
 }
 
 async function listJsonKeys(prefix) {
+  const index = MIRROR_PREFIXES.some(item => prefix.startsWith(item)) ? mirrorIndex() : null;
+  if (index) return Object.keys(index).filter(key => key.startsWith(prefix) && key.toLowerCase().endsWith('.json')).sort();
   assertConfigured();
   const keys = [];
   let continuationToken;
@@ -315,5 +378,5 @@ async function listJsonKeys(prefix) {
 }
 
 module.exports = {
-  releaseProxyNode, sameAsRemote,
+  releaseProxyNode, sameAsRemote, MIRROR_DIR, MIRROR_PREFIXES, mirrorFile,
   R2_BUCKET, FORCE_LOCAL, BACKUP_PREFIX, r2Client, isMissing, readJson, writeJson, listJsonKeys, pruneBackups };
