@@ -858,6 +858,9 @@
         <button id="buyButton" onclick="buyAtCurrentCandle()" disabled>买入</button>
         <button id="nextStepButton" onclick="nextStep()">快进</button>
         <button id="nextCaseButton" onclick="nextTestCase()" disabled>空仓</button>
+        <label class="volume-risk-toggle" title="打开后每只票一载入就直接展示后续 K 线，相当于自动点了一次「空仓」（会按空仓记录），再点「继续」进入下一只；想多看几根点「快进」。用来专门练卖点。默认关闭；没有后续 K 线的票（如今日首板）不自动跳过">
+          <input id="autoSkipEnabled" type="checkbox" onchange="toggleAutoSkip()">直接看后续
+        </label>
       </div>
     </div>
 
@@ -4328,6 +4331,7 @@
         updateChartData();
         setTestButtons(true);
         setDailyReviewButtons();
+        applyAutoSkip();
       })
       .catch(() => {
         if (activeCase === requestedCase) skipUnavailableCase(requestedCase, 'K 线请求失败');
@@ -4467,6 +4471,25 @@
         boughtReviewViews.set(String(requestedCase.id), { shown, message, trade, detectionEndDate });
         saveProgressCheckpoint();
       });
+  }
+
+  // 「直接看后续」开关（2026-12-01 用户要求，练卖点用）：每只票载入后自动按一次「空仓」展示后续 K 线
+  const AUTO_SKIP_STORAGE_KEY = 'kline-auto-skip:v1';
+  let autoSkipEnabled = false;
+  try { autoSkipEnabled = localStorage.getItem(AUTO_SKIP_STORAGE_KEY) === 'on'; } catch { autoSkipEnabled = false; }
+  { const box = document.getElementById('autoSkipEnabled'); if (box) box.checked = autoSkipEnabled; }
+
+  // 只在这只票还没做决定、而且有后续 K 线时生效；没有后续 K 线时点空仓是直接跳到下一只，不能自动连跳
+  function applyAutoSkip() {
+    if (!autoSkipEnabled || !activeCase || caseResolved || activeTrade || !currentCaseHasFutureData) return;
+    if (document.getElementById('nextCaseButton').disabled) return;
+    nextTestCase();
+  }
+
+  function toggleAutoSkip() {
+    autoSkipEnabled = document.getElementById('autoSkipEnabled').checked;
+    try { localStorage.setItem(AUTO_SKIP_STORAGE_KEY, autoSkipEnabled ? 'on' : 'off'); } catch { /* 存不了就只在本次生效 */ }
+    applyAutoSkip();
   }
 
   function buyAtCurrentCandle() {
