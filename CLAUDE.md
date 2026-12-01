@@ -30,7 +30,7 @@ A 股打板复盘工具：生成「一进二」等回测用例和每日复盘数
 | 位置 | 作用 | 怎么跑 |
 | --- | --- | --- |
 | 开发机（Windows，家里的笔记本 alien-server） | **做主**（2026-11-30 起）：交易日 21:00 跑每日更新；也是写代码、做分析、浏览器实测的地方；常驻网站（3000 端口，经 SSH 反向隧道和阿里云 nginx 对外）和 R2 本地镜像（`r2-mirror.js`，见 `NPM_COMMANDS.md` 第 32 节） | `D:\workspace\autostart` 里的 `stock-daily`（`stock-daily.ps1` 跑 `run-coordinator.js --role primary --host alien-server`）、`stock-replay`、`r2-mirror`、`stock-tunnel` |
-| 家里软路由 `/mnt/sata2-4/stock_replay`（Docker 容器 `stock-replay`，node:20） | 原来做主（`router-setup.sh` 装的 cron 也是 21:00）；和笔记本同时抢运行标记时只有一个会跑；盯盘自选同步、同花顺登录仍在这里 | cron `docker exec stock-replay sh /app/deploy/run-daily.sh` |
+| 家里软路由 `/mnt/sata2-4/stock_replay`（Docker 容器 `stock-replay`，node:20） | 原来做主；2026-11-30 起 21:00 每日更新的 cron 已注释掉（`router-setup.sh` 重跑会加回来，要再注释）；盯盘自选同步（9:14）、同花顺登录（8:30）仍在这里 | cron（已停）`docker exec stock-replay sh /app/deploy/run-daily.sh` |
 | 阿里云 `/root/stock_replay` | **兜底**：22:30 systemd 定时器；21:15 watchdog 查有没有开始；Bark 调试页；nginx 反代 `stock.onecontext.cloud` 到笔记本 | `stock-replay-daily.timer` / `stock-replay-watchdog.timer` / `stock-replay-bark-debug.service` |
 
 - 主备不会重复跑：`run-coordinator.js` 在 R2 `run-status/<交易日>.json` 抢运行标记，2 分钟心跳，15 分钟没心跳算挂（`--stale-minutes` 可调）；共享缓存经 `state-sync.js` 增量同步（R2 `state/v2/`）。跑完 Bark 推送一句话结果。
