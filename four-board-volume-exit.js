@@ -6,6 +6,7 @@
 //   卖晚：兑现点前一天不是涨停（连板断了至少一天之后才提示）。
 // 断板当天提示（前一天涨停、当天不涨停）和最后一板提示（当天涨停、后一天不涨停）算合理，不选；
 // 断板当天提示、次日又涨停的反包也按「当天不涨停算合理」不选。
+// 三板低开（三板开盘价低于二板收盘价，开盘涨幅 < 0%）的票不要（2026-12-02 用户要求），--keep-low-open 保留。
 // 存成 daily-review/四连板及以上_兑现点不合理.json，给复盘页单独回测。
 // 兑现点＝复盘页默认设置（量能提示开、「一二板放量按基数」开、倍数 1.8，2026-12-01 起的默认）下，从三板起第一根触发的 K 线：
 //   一二板放量的票（首板量 ≥ 首板前最大量 × 0.8 用首板量当基数；只有二板达到时用首板、二板平均量）：当天量 ≥ 基数 × 倍数；
@@ -14,7 +15,7 @@
 //   和 public/replay.html 的 volumeRiskContext 一致。--no-early-base 相当于页面上关掉「一二板放量按基数」。
 // 涨停＝收盘封死（同花顺涨停池 / 问财口径，limit-up-list.js 的 createSealedChecker），不是「收盘价等于涨停价」。
 // 记录原样复制四连板及以上的字段，另加 volumeExit（兑现点日期、第几板后、触发规则、量比、门槛、前一天/当天/后一天是否涨停、卖早还是卖晚）。
-// 用法: npm run four-board-volume-exit -- [--base-multiple 1.8] [--no-early-base] [--no-upload] [--source 四连板及以上.json 的路径]
+// 用法: npm run four-board-volume-exit -- [--base-multiple 1.8] [--no-early-base] [--keep-low-open] [--no-upload] [--source 四连板及以上.json 的路径]
 
 const fs = require('fs');
 const path = require('path');
@@ -40,6 +41,7 @@ function parseArgs(argv) {
     const argument = argv[index];
     if (argument === '--no-upload') options.upload = false;
     else if (argument === '--no-early-base') options.earlyBase = false;
+    else if (argument === '--keep-low-open') options.keepLowOpen = true;
     else if (argument === '--base-multiple') options.baseMultiple = Number(argv[++index]);
     else if (argument === '--source') options.source = path.resolve(argv[++index] || '');
     else if (argument === '--workers') options.workers = Number(argv[++index]);
@@ -129,7 +131,8 @@ async function main(argv = process.argv.slice(2)) {
     while (next < source.length) {
       const item = source[next++];
       try {
-        const exit = findVolumeExit(await replayBars(item), item.date, options);
+        const bars = await replayBars(item);
+        const exit = findVolumeExit(bars, item.date, options);
         if (!exit) {
           noExit++;
           continue;
@@ -140,8 +143,13 @@ async function main(argv = process.argv.slice(2)) {
         const match = [];
         if (daySealed === true && nextSealed === true) match.push('卖早');
         if (prevSealed === false) match.push('卖晚');
+        // 三板开盘涨幅：三板开盘价相对二板收盘价（同一份前复权日 K，可以直接比）
+        const signal = bars.findIndex(bar => bar.date === item.date);
+        const secondClose = Number(bars[signal + 1]?.close);
+        const thirdOpen = Number(bars[signal + 2]?.open);
+        const thirdBoardOpenPct = secondClose > 0 && thirdOpen > 0 ? Number(((thirdOpen / secondClose - 1) * 100).toFixed(2)) : null;
         const { index, ...rest } = exit;
-        results.set(item.id, { ...rest, prevSealed, daySealed, nextSealed, match });
+        results.set(item.id, { ...rest, prevSealed, daySealed, nextSealed, thirdBoardOpenPct, match });
       } catch (error) {
         failed.push(`${item.stockName}(${item.date}): ${error.message}`);
       }
@@ -149,13 +157,15 @@ async function main(argv = process.argv.slice(2)) {
   }));
   const withExit = [...results.values()];
   const unknown = withExit.filter(exit => !exit.match.length && (exit.prevSealed === null || exit.daySealed === null || (exit.nextDate && exit.nextSealed === null)));
+  const lowOpen = exit => !options.keepLowOpen && exit.thirdBoardOpenPct !== null && exit.thirdBoardOpenPct < 0;
+  const droppedLowOpen = withExit.filter(exit => exit.match.length && lowOpen(exit)).length;
   const picked = source
-    .filter(item => results.get(item.id)?.match.length)
+    .filter(item => results.get(item.id)?.match.length && !lowOpen(results.get(item.id)))
     .map(item => ({ ...item, volumeExit: results.get(item.id) }));
   const count = label => picked.filter(item => item.volumeExit.match.includes(label)).length;
   console.log(`四连板及以上 ${source.length} 条：有兑现点 ${withExit.length} 条，首板后 ${REPLAY_AFTER_COUNT} 根内没触发 ${noExit} 条`);
   console.log(`规则：${options.earlyBase ? `一二板放量按基数 × ${options.baseMultiple}，其余按此前最大量` : '全部按此前最大量'}；按基数触发 ${withExit.filter(exit => exit.rule !== '此前最大量').length} 条`);
-  console.log(`选中 ${picked.length} 条（卖早 ${count('卖早')}，卖晚 ${count('卖晚')}）`);
+  console.log(`选中 ${picked.length} 条（卖早 ${count('卖早')}，卖晚 ${count('卖晚')}）${options.keepLowOpen ? '' : `；另有 ${droppedLowOpen} 条三板低开的已去掉`}`);
   const noNext = withExit.filter(exit => !exit.nextDate).length;
   if (noNext) console.log(`兑现点是最后一根、还没有次日的 ${noNext} 条（卖早判断不了）`);
   if (unknown.length) console.log(`!!! ${unknown.length} 条涨停名单查不到，没法判断，没选入`);
