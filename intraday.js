@@ -1,7 +1,8 @@
 'use strict';
 
 // 分时图数据（2026-12-01 用户要求：复盘页双击日 K 看当天分时）。
-// 通达信逐笔成交（tdx_tick.js）按分钟汇总：每分钟最后一笔成交价、成交量（手）、成交额、当天累计均价。
+// 通达信逐笔成交（tdx_tick.js）按分钟汇总：每分钟的开高低收（price＝最后一笔成交价，highFirst＝最高价是否先于最低价出现，
+// 页面按这个顺序画分钟内的走势，否则开盘一分钟内拉到涨停的票看不到开盘那段）、成交量（手）、成交额、当天累计均价。
 // 价格是当时的真实成交价（不复权），和前复权的日 K 数值可能不同；涨跌幅由页面按日 K 的涨幅折算昨收来画。
 // 已收盘的日子取到后存到 reports/intraday-cache/<代码>/<日期>.json（历史数据不会变），当天的不存。
 // 自己用一条通达信连接，请求排队串行，不和盈亏计算（review-pnl.js）抢同一条连接。
@@ -12,6 +13,7 @@ const { Worker, healthyHosts } = require('./tdx_tick');
 
 const CACHE_DIR = path.join(__dirname, 'reports', 'intraday-cache');
 const MEMORY_LIMIT = 200;
+const CACHE_VERSION = 2; // 2：每分钟加 open/high/low/highFirst
 const memory = new Map();
 
 let workerPromise = null;
@@ -64,12 +66,20 @@ function aggregate(ticks) {
     const time = minuteOf(tick.time);
     if (!time) continue;
     if (!current || current.time !== time) {
-      current = { time, price: tick.price, volume: 0, amount: 0, average: 0 };
+      current = { time, open: tick.price, high: tick.price, low: tick.price, highFirst: false, price: tick.price, volume: 0, amount: 0, average: 0 };
       minutes.push(current);
     }
     if (!Number.isFinite(open)) open = tick.price;
     high = Math.max(high, tick.price);
     low = Math.min(low, tick.price);
+    if (tick.price > current.high) {
+      current.high = tick.price;
+      current.highFirst = false; // 新高出现在已有低点之后
+    }
+    if (tick.price < current.low) {
+      current.low = tick.price;
+      current.highFirst = true;
+    }
     current.price = tick.price;
     current.volume += tick.vol;
     current.amount += tick.price * tick.vol * 100;
@@ -103,15 +113,17 @@ async function getIntraday(code, date) {
   const file = path.join(CACHE_DIR, code, `${date}.json`);
   try {
     const cached = JSON.parse(fs.readFileSync(file, 'utf8'));
-    remember(key, cached);
-    return cached;
+    if (cached.version === CACHE_VERSION) {
+      remember(key, cached);
+      return cached;
+    }
   } catch {
     // 没有缓存或缓存坏了，重新取
   }
   const ticks = await serial(async () => (await getWorker()).run(code, Number(date.replace(/-/g, ''))));
   const day = aggregate(ticks);
   if (!day) throw new Error(`${date} 没有逐笔成交数据`);
-  const result = { code, date, ...day };
+  const result = { version: CACHE_VERSION, code, date, ...day };
   if (date < beijingToday()) {
     remember(key, result);
     try {

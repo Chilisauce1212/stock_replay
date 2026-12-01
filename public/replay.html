@@ -4693,7 +4693,7 @@
     const pct = value => `${value >= previousClose ? '+' : ''}${((value / previousClose - 1) * 100).toFixed(2)}%`;
     const priced = value => intradayColored(value, previousClose, value.toFixed(2));
     if (point) {
-      node.innerHTML = `${point.time} · 价 ${priced(point.price)} ${intradayColored(point.price, previousClose, pct(point.price))} · 均价 ${priced(point.average)} · 量 ${point.volume} 手 · 额 ${intradayAmount(point.amount)}`;
+      node.innerHTML = `${point.time} · 价 ${priced(point.price)} ${intradayColored(point.price, previousClose, pct(point.price))} ${point.high > point.low ? ` · 高 ${priced(point.high)} 低 ${priced(point.low)}` : ''} · 均价 ${priced(point.average)} · 量 ${point.volume} 手 · 额 ${intradayAmount(point.amount)}`;
       return;
     }
     node.innerHTML = `昨收 ${previousClose.toFixed(2)} · 开 ${priced(data.open)} · 高 ${priced(data.high)} · 低 ${priced(data.low)} · 收 ${priced(data.close)} ${intradayColored(data.close, previousClose, pct(data.close))} · 量 ${Math.round(data.volume / 100) / 100} 万手 · 额 ${intradayAmount(data.amount)}${intradayView.adjusted ? ' · 价格为当时成交价（日 K 是前复权）' : ''}`;
@@ -4722,14 +4722,24 @@
     const percents = [];
     const volumes = [];
     let last = previousClose;
+    // 每分钟画 4 个点（开、先到的极值、后到的极值、收，间隔 15 秒），分钟内的走势不丢：
+    // 开盘一分钟内探底再拉到涨停的票，只画分钟收盘价会像涨停开盘
     for (const minute of data.minutes) {
       const [hour, min] = minute.time.split(':').map(Number);
-      const time = Date.UTC(year, month - 1, day, hour, min) / 1000;
-      byTime.set(time, minute);
-      prices.push({ time, value: minute.price });
-      averages.push({ time, value: minute.average });
-      percents.push({ time, value: (minute.price / previousClose - 1) * 100 });
-      volumes.push({ time, value: minute.volume, color: minute.price > last ? '#ff3333' : minute.price < last ? '#00b050' : '#818998' });
+      const start = Date.UTC(year, month - 1, day, hour, min) / 1000;
+      const open = minute.open ?? minute.price;
+      const high = minute.high ?? minute.price;
+      const low = minute.low ?? minute.price;
+      const path = minute.highFirst ? [open, high, low, minute.price] : [open, low, high, minute.price];
+      const color = minute.price > last ? '#ff3333' : minute.price < last ? '#00b050' : '#818998';
+      path.forEach((value, step) => {
+        const time = start + step * 15;
+        byTime.set(time, minute);
+        prices.push({ time, value });
+        averages.push({ time, value: minute.average });
+        percents.push({ time, value: (value / previousClose - 1) * 100 });
+        volumes.push({ time, value: minute.volume, color });
+      });
       last = minute.price;
     }
     intradayView = { date, data, previousClose, range, byTime, adjusted: Math.abs(data.close - klineClose) > 0.011 };
@@ -4774,7 +4784,7 @@
       if (!data) {
         status.textContent = '加载分时数据…';
         const prev = index > 0 ? chartDate(fullData[index - 1].date) : '';
-        const response = await fetch(`/api/intraday?code=${encodeURIComponent(code)}&date=${encodeURIComponent(date)}&prev=${encodeURIComponent(prev)}`);
+        const response = await fetch(`/api/intraday?code=${encodeURIComponent(code)}&date=${encodeURIComponent(date)}&prev=${encodeURIComponent(prev)}&v=2`);
         const payload = await response.json();
         if (payload.status_code !== 0) throw new Error(payload.msg || '分时数据获取失败');
         data = payload;
