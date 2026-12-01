@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 'use strict';
 
-// 四连板及以上里，按复盘页「量能提示」找兑现点（2026-12-01 用户要求），挑出满足任一条件的票：
-//   A. 兑现点前一天不是涨停；B. 兑现点后一天是涨停。
-// 存成 daily-review/四连板及以上_兑现点前日未涨停或次日涨停.json，给复盘页单独回测。
+// 四连板及以上里，按复盘页「量能提示」找兑现点，挑出兑现点明显不合理的票（2026-12-01 用户要求）：
+//   卖早：兑现点当天涨停，后一天还是涨停（提示之后还在连板）；
+//   卖晚：兑现点前一天不是涨停（连板断了至少一天之后才提示）。
+// 断板当天提示（前一天涨停、当天不涨停）和最后一板提示（当天涨停、后一天不涨停）算合理，不选；
+// 断板当天提示、次日又涨停的反包也按「当天不涨停算合理」不选。
+// 存成 daily-review/四连板及以上_兑现点不合理.json，给复盘页单独回测。
 // 兑现点＝复盘页默认设置（量能提示开、「一二板放量按基数」开、倍数 1.8，2026-12-01 起的默认）下，从三板起第一根触发的 K 线：
 //   一二板放量的票（首板量 ≥ 首板前最大量 × 0.8 用首板量当基数；只有二板达到时用首板、二板平均量）：当天量 ≥ 基数 × 倍数；
 //   其余的票：当天量 ÷ 此前最大量 ≥ 门槛，此前最大量＝图表已加载 K 线（同花顺接口一次约 350 根，复盘页只显示首板后 30 根）里
 //   当天之前的最大成交量；门槛默认 0.8，一二板较大量是首板前最大量的 0.6–1.0 倍时提到 1.0。
 //   和 public/replay.html 的 volumeRiskContext 一致。--no-early-base 相当于页面上关掉「一二板放量按基数」。
 // 涨停＝收盘封死（同花顺涨停池 / 问财口径，limit-up-list.js 的 createSealedChecker），不是「收盘价等于涨停价」。
-// 记录原样复制四连板及以上的字段，另加 volumeExit（兑现点日期、第几板后、触发规则、量比、门槛、前后一天是否涨停、命中哪条）。
+// 记录原样复制四连板及以上的字段，另加 volumeExit（兑现点日期、第几板后、触发规则、量比、门槛、前一天/当天/后一天是否涨停、卖早还是卖晚）。
 // 用法: npm run four-board-volume-exit -- [--base-multiple 1.8] [--no-early-base] [--no-upload] [--source 四连板及以上.json 的路径]
 
 const fs = require('fs');
@@ -21,7 +24,7 @@ const { createSealedChecker } = require('./limit-up-list');
 
 const REVIEW_DIR = path.join(__dirname, 'daily-review');
 const SOURCE_FILE = path.join(REVIEW_DIR, '四连板及以上.json');
-const OUTPUT_NAME = '四连板及以上_兑现点前日未涨停或次日涨停.json';
+const OUTPUT_NAME = '四连板及以上_兑现点不合理.json';
 // 和 public/replay.html 的常量、/api/kline 的窗口保持一致
 const VOLUME_RISK_GLOBAL = 0.8;
 const VOLUME_RISK_RAISED = 1.0;
@@ -133,27 +136,28 @@ async function main(argv = process.argv.slice(2)) {
         }
         const prevSealed = await isSealed(item.code, exit.prevDate);
         const nextSealed = exit.nextDate ? await isSealed(item.code, exit.nextDate) : null;
+        const daySealed = await isSealed(item.code, exit.date);
         const match = [];
-        if (prevSealed === false) match.push('前日未涨停');
-        if (nextSealed === true) match.push('次日涨停');
+        if (daySealed === true && nextSealed === true) match.push('卖早');
+        if (prevSealed === false) match.push('卖晚');
         const { index, ...rest } = exit;
-        results.set(item.id, { ...rest, prevSealed, nextSealed, match });
+        results.set(item.id, { ...rest, prevSealed, daySealed, nextSealed, match });
       } catch (error) {
         failed.push(`${item.stockName}(${item.date}): ${error.message}`);
       }
     }
   }));
   const withExit = [...results.values()];
-  const unknown = withExit.filter(exit => !exit.match.length && (exit.prevSealed === null || (exit.nextDate && exit.nextSealed === null)));
+  const unknown = withExit.filter(exit => !exit.match.length && (exit.prevSealed === null || exit.daySealed === null || (exit.nextDate && exit.nextSealed === null)));
   const picked = source
     .filter(item => results.get(item.id)?.match.length)
     .map(item => ({ ...item, volumeExit: results.get(item.id) }));
   const count = label => picked.filter(item => item.volumeExit.match.includes(label)).length;
   console.log(`四连板及以上 ${source.length} 条：有兑现点 ${withExit.length} 条，首板后 ${REPLAY_AFTER_COUNT} 根内没触发 ${noExit} 条`);
   console.log(`规则：${options.earlyBase ? `一二板放量按基数 × ${options.baseMultiple}，其余按此前最大量` : '全部按此前最大量'}；按基数触发 ${withExit.filter(exit => exit.rule !== '此前最大量').length} 条`);
-  console.log(`选中 ${picked.length} 条（前日未涨停 ${count('前日未涨停')}，次日涨停 ${count('次日涨停')}，两条都满足 ${picked.filter(item => item.volumeExit.match.length === 2).length}）`);
+  console.log(`选中 ${picked.length} 条（卖早 ${count('卖早')}，卖晚 ${count('卖晚')}）`);
   const noNext = withExit.filter(exit => !exit.nextDate).length;
-  if (noNext) console.log(`兑现点是最后一根、还没有次日的 ${noNext} 条（只按前日判断）`);
+  if (noNext) console.log(`兑现点是最后一根、还没有次日的 ${noNext} 条（卖早判断不了）`);
   if (unknown.length) console.log(`!!! ${unknown.length} 条涨停名单查不到，没法判断，没选入`);
   if (failed.length) console.log(`!!! ${failed.length} 条 K 线没取到：${failed.join('；')}`);
   if (failed.length > source.length * 0.05) throw new Error('K 线失败超过 5%，没写入');
