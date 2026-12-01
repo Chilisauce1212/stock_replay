@@ -2,7 +2,7 @@
 # 在本机（Windows 的 Git Bash）把当前提交的代码部署出去：只传 git 里的文件，不动数据、.env、问财登录状态。
 # 用法: sh deploy/deploy.sh [aliyun|router|all]（默认 all）
 #   aliyun：阿里云服务器（兜底，systemd 定时器 22:30；21:15 查软路由进度；1212 端口 Bark 调试页）
-#   router：家里软路由（做主，Docker 容器 stock-replay 里跑，cron 21:00；首次要先跑 deploy/router-setup.sh）
+#   router：家里软路由（Docker 容器 stock-replay 里跑，cron 21:00；2026-11-30 起笔记本做主，两边抢 R2 运行标记；首次要先跑 deploy/router-setup.sh）
 set -e
 cd "$(dirname "$0")/.."
 TARGET="${1:-all}"

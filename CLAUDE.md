@@ -14,7 +14,7 @@
 - 花钱的操作（大模型批量判断、重跑大量新闻）先估算费用、问用户；费用如实报告。
 - 指标用市场通用口径：**涨停 = 收盘封死**（同花顺/问财涨停池口径），「收盘价等于涨停价但没封死」不算。新定义特征先确认是不是通用口径。
 - 题材、分化等辅助判断只做「可点开查证的提示」，不要把模型判断直接替换进分类。
-- `daily-review/`（复盘页数据）只保留这些文件：一进二回测 2024/2025/2026、二进三回测 2024/2025/2026、二进三五连板及以上、今日首板、四连板及以上、连板股票.json，外加用户要的四连板及以上_一二板放量.json。新的检验不要默认生成新的 daily-review 文件，先问用户。
+- `daily-review/`（复盘页数据）只保留这些文件：一进二回测 2024/2025/2026、二进三回测 2024/2025/2026、二进三五连板及以上、今日首板、四连板及以上、连板股票.json，外加用户要的四连板及以上_一二板放量.json、四连板及以上_兑现点前日未涨停或次日涨停.json（这两个不在每日更新里，手动跑 `npm run four-board-early-volume`、`npm run four-board-volume-exit` 生成）。新的检验不要默认生成新的 daily-review 文件，先问用户。
 
 ## 项目是什么
 
@@ -29,12 +29,12 @@ A 股打板复盘工具：生成「一进二」等回测用例和每日复盘数
 
 | 位置 | 作用 | 怎么跑 |
 | --- | --- | --- |
-| 家里软路由 `/mnt/sata2-4/stock_replay`（Docker 容器 `stock-replay`，node:20） | **做主**：交易日 21:00 跑每日更新 | cron `docker exec stock-replay sh /app/deploy/run-daily.sh` |
-| 阿里云 `/root/stock_replay` | **兜底**：22:30 systemd 定时器；21:15 watchdog 查软路由有没有开始；Bark 调试页 | `stock-replay-daily.timer` / `stock-replay-watchdog.timer` / `stock-replay-bark-debug.service` |
-| 开发机（Windows，家里的笔记本） | 写代码、做分析、浏览器实测；常驻网站（3000 端口）和 R2 本地镜像（`r2-mirror.js`，见 `NPM_COMMANDS.md` 第 32 节）；**目前不跑每日更新** | `D:\workspace\autostart` 里的 `stock-replay`、`r2-mirror` |
+| 开发机（Windows，家里的笔记本 alien-server） | **做主**（2026-11-30 起）：交易日 21:00 跑每日更新；也是写代码、做分析、浏览器实测的地方；常驻网站（3000 端口，经 SSH 反向隧道和阿里云 nginx 对外）和 R2 本地镜像（`r2-mirror.js`，见 `NPM_COMMANDS.md` 第 32 节） | `D:\workspace\autostart` 里的 `stock-daily`（`stock-daily.ps1` 跑 `run-coordinator.js --role primary --host alien-server`）、`stock-replay`、`r2-mirror`、`stock-tunnel` |
+| 家里软路由 `/mnt/sata2-4/stock_replay`（Docker 容器 `stock-replay`，node:20） | 原来做主（`router-setup.sh` 装的 cron 也是 21:00）；和笔记本同时抢运行标记时只有一个会跑；盯盘自选同步、同花顺登录仍在这里 | cron `docker exec stock-replay sh /app/deploy/run-daily.sh` |
+| 阿里云 `/root/stock_replay` | **兜底**：22:30 systemd 定时器；21:15 watchdog 查有没有开始；Bark 调试页；nginx 反代 `stock.onecontext.cloud` 到笔记本 | `stock-replay-daily.timer` / `stock-replay-watchdog.timer` / `stock-replay-bark-debug.service` |
 
 - 主备不会重复跑：`run-coordinator.js` 在 R2 `run-status/<交易日>.json` 抢运行标记，2 分钟心跳，15 分钟没心跳算挂（`--stale-minutes` 可调）；共享缓存经 `state-sync.js` 增量同步（R2 `state/v2/`）。跑完 Bark 推送一句话结果。
-- 查每日更新：先看软路由 `reports/daily-update-YYYYMMDD.log`（末尾 `__DONE__ 退出码 N`），再看阿里云。汇总全 ✓ 也要搜 `!!!` 和「后续步骤有 N 项失败」（自由流通市值失败不会让汇总变 ✗）。
+- 查每日更新：先看笔记本 `D:\workspace\stock_replay\reports\daily-update-YYYYMMDD.log`（末尾 `__DONE__ 退出码 N`；CPU 采样在 `D:\workspace\autostart\logs\daily-cpu-YYYYMMDD.csv`，`autostart logs stock-daily` 看汇总），再看软路由、阿里云同名日志（R2 `run-status/<交易日>.json` 记着是哪台跑的）。手动重跑：`powershell -File D:\workspace\autostart\stock-daily.ps1 -Now`。汇总全 ✓ 也要搜 `!!!` 和「后续步骤有 N 项失败」（自由流通市值失败不会让汇总变 ✗）。
 - 自由流通市值没补全：`npm run free-float -- --today --upload`，再 `npm run free-float -- --upload`，直到「还剩 0 条没查」。
 - **更新代码**：开发机提交后 `sh deploy/deploy.sh [aliyun|router|all]`，只传 git 当前提交（`git archive HEAD`），不动数据、`.env`、登录状态；软路由首次部署先跑 `deploy/router-setup.sh`。ssh 用 `$HOME/.ssh/id_ed25519`，软路由经阿里云 frp 跳转（见脚本）。
 - 软路由的 R2 走 OpenClash 代理（`.env` 的 `R2_PROXY`），代理节点卡住时 `r2-storage.js` 会经 mihomo 控制接口换节点再直连。软路由 R2 慢时先查 OpenClash 和覆写。

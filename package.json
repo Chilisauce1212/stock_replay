@@ -20,6 +20,7 @@
     "first-board-reason": "node first-board-reason.js",
     "free-float": "node free-float.js",
     "four-board-early-volume": "node four-board-early-volume.js",
+    "four-board-volume-exit": "node four-board-volume-exit.js",
     "wencai-login": "node wencai-login.js",
     "limit-up-cycle": "node limit-up-cycle.js",
     "news-calendar": "node news-calendar.js",

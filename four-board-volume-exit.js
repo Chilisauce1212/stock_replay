@@ -1,0 +1,152 @@
+#!/usr/bin/env node
+'use strict';
+
+// 四连板及以上里，按复盘页「量能提示」找兑现点（2026-12-01 用户要求），挑出满足任一条件的票：
+//   A. 兑现点前一天不是涨停；B. 兑现点后一天是涨停。
+// 存成 daily-review/四连板及以上_兑现点前日未涨停或次日涨停.json，给复盘页单独回测。
+// 兑现点＝复盘页默认设置（量能提示开、「一二板放量按基数」关）下，从三板起第一根「当天量 ÷ 此前最大量 ≥ 门槛」的 K 线：
+//   此前最大量＝图表已加载 K 线（同花顺接口一次约 350 根，复盘页只显示首板后 30 根）里当天之前的最大成交量；
+//   门槛默认 0.8；一二板较大量是首板前最大量的 0.6–1.0 倍时提到 1.0。和 public/replay.html 的 volumeRiskContext 一致。
+// 涨停＝收盘封死（同花顺涨停池 / 问财口径，limit-up-list.js 的 createSealedChecker），不是「收盘价等于涨停价」。
+// 记录原样复制四连板及以上的字段，另加 volumeExit（兑现点日期、第几板后、量比、门槛、前后一天是否涨停、命中哪条）。
+// 用法: npm run four-board-volume-exit -- [--no-upload] [--source 四连板及以上.json 的路径]
+
+const fs = require('fs');
+const path = require('path');
+const { fetchThsKlineData, processThsValues } = require('./server');
+const { r2Client, writeJson } = require('./r2-storage');
+const { createSealedChecker } = require('./limit-up-list');
+
+const REVIEW_DIR = path.join(__dirname, 'daily-review');
+const SOURCE_FILE = path.join(REVIEW_DIR, '四连板及以上.json');
+const OUTPUT_NAME = '四连板及以上_兑现点前日未涨停或次日涨停.json';
+// 和 public/replay.html 的常量、/api/kline 的窗口保持一致
+const VOLUME_RISK_GLOBAL = 0.8;
+const VOLUME_RISK_RAISED = 1.0;
+const VOLUME_RISK_RAISE_FROM = 0.6;
+const REPLAY_BEFORE_COUNT = 500;
+const REPLAY_AFTER_COUNT = 30;
+
+function parseArgs(argv) {
+  const options = { upload: true, workers: 4, source: SOURCE_FILE };
+  for (let index = 0; index < argv.length; index++) {
+    const argument = argv[index];
+    if (argument === '--no-upload') options.upload = false;
+    else if (argument === '--source') options.source = path.resolve(argv[++index] || '');
+    else if (argument === '--workers') options.workers = Number(argv[++index]);
+    else if (argument === '--help' || argument === '-h') options.help = true;
+    else throw new Error(`未知参数 ${argument}`);
+  }
+  return options;
+}
+
+// 复盘页图表上的 K 线：和 /api/kline 一样截到首板前 500 根、首板后 30 根
+async function replayBars(item) {
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const all = processThsValues(await fetchThsKlineData(item.code, item.date));
+      const target = all.findIndex(bar => bar.date >= item.date);
+      if (target < 0 || all[target].date !== item.date) throw new Error('K 线里没有首板');
+      return all.slice(Math.max(0, target - REPLAY_BEFORE_COUNT), Math.min(all.length, target + REPLAY_AFTER_COUNT + 1));
+    } catch (error) {
+      lastError = error;
+      await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
+// 兑现点：从三板（首板后第 2 根）起第一根量 ÷ 此前最大量 ≥ 门槛的 K 线；加载的 K 线里没有就返回 null
+function findVolumeExit(bars, date) {
+  const volumes = bars.map(bar => Number(bar.volume) || 0);
+  const signal = bars.findIndex(bar => bar.date === date);
+  if (signal < 1) throw new Error('首板前没有 K 线');
+  let preSignalMax = 0;
+  for (let k = 0; k < signal; k++) preSignalMax = Math.max(preSignalMax, volumes[k]);
+  const early = Math.max(volumes[signal], signal + 1 < volumes.length ? volumes[signal + 1] : 0);
+  const earlyShare = preSignalMax > 0 && early > 0 ? early / preSignalMax : NaN;
+  const factor = earlyShare >= VOLUME_RISK_RAISE_FROM && earlyShare <= 1 ? VOLUME_RISK_RAISED : VOLUME_RISK_GLOBAL;
+  let priorMax = 0;
+  for (let k = 0; k < signal + 2 && k < volumes.length; k++) priorMax = Math.max(priorMax, volumes[k]);
+  for (let index = signal + 2; index < volumes.length; index++) {
+    const ratio = priorMax > 0 ? volumes[index] / priorMax : NaN;
+    if (ratio >= factor) {
+      return {
+        index,
+        date: bars[index].date,
+        dayAfterFirstBoard: index - signal,
+        ratio: Number(ratio.toFixed(3)),
+        factor,
+        earlyShare: Number.isFinite(earlyShare) ? Number(earlyShare.toFixed(3)) : null,
+        prevDate: bars[index - 1].date,
+        nextDate: index + 1 < bars.length ? bars[index + 1].date : null,
+      };
+    }
+    priorMax = Math.max(priorMax, volumes[index]);
+  }
+  return null;
+}
+
+async function main(argv = process.argv.slice(2)) {
+  const options = parseArgs(argv);
+  if (options.help) {
+    console.log('用法: npm run four-board-volume-exit -- [--no-upload] [--source 四连板及以上.json 的路径]');
+    return;
+  }
+  const source = JSON.parse(fs.readFileSync(options.source, 'utf8'));
+  const isSealed = createSealedChecker();
+  const results = new Map();
+  const failed = [];
+  let noExit = 0;
+  let next = 0;
+  await Promise.all(Array.from({ length: options.workers }, async () => {
+    while (next < source.length) {
+      const item = source[next++];
+      try {
+        const exit = findVolumeExit(await replayBars(item), item.date);
+        if (!exit) {
+          noExit++;
+          continue;
+        }
+        const prevSealed = await isSealed(item.code, exit.prevDate);
+        const nextSealed = exit.nextDate ? await isSealed(item.code, exit.nextDate) : null;
+        const match = [];
+        if (prevSealed === false) match.push('前日未涨停');
+        if (nextSealed === true) match.push('次日涨停');
+        const { index, ...rest } = exit;
+        results.set(item.id, { ...rest, prevSealed, nextSealed, match });
+      } catch (error) {
+        failed.push(`${item.stockName}(${item.date}): ${error.message}`);
+      }
+    }
+  }));
+  const withExit = [...results.values()];
+  const unknown = withExit.filter(exit => !exit.match.length && (exit.prevSealed === null || (exit.nextDate && exit.nextSealed === null)));
+  const picked = source
+    .filter(item => results.get(item.id)?.match.length)
+    .map(item => ({ ...item, volumeExit: results.get(item.id) }));
+  const count = label => picked.filter(item => item.volumeExit.match.includes(label)).length;
+  console.log(`四连板及以上 ${source.length} 条：有兑现点 ${withExit.length} 条，首板后 ${REPLAY_AFTER_COUNT} 根内没触发 ${noExit} 条`);
+  console.log(`选中 ${picked.length} 条（前日未涨停 ${count('前日未涨停')}，次日涨停 ${count('次日涨停')}，两条都满足 ${picked.filter(item => item.volumeExit.match.length === 2).length}）`);
+  const noNext = withExit.filter(exit => !exit.nextDate).length;
+  if (noNext) console.log(`兑现点是最后一根、还没有次日的 ${noNext} 条（只按前日判断）`);
+  if (unknown.length) console.log(`!!! ${unknown.length} 条涨停名单查不到，没法判断，没选入`);
+  if (failed.length) console.log(`!!! ${failed.length} 条 K 线没取到：${failed.join('；')}`);
+  if (failed.length > source.length * 0.05) throw new Error('K 线失败超过 5%，没写入');
+  fs.writeFileSync(path.join(REVIEW_DIR, OUTPUT_NAME), `${JSON.stringify(picked, null, 2)}\n`, 'utf8');
+  console.log(`已写入 daily-review/${OUTPUT_NAME}`);
+  if (options.upload && r2Client) {
+    await writeJson(`daily-review/${OUTPUT_NAME}`, picked, { allowShrink: true });
+    console.log(`已上传 R2 daily-review/${OUTPUT_NAME}`);
+  }
+}
+
+if (require.main === module) {
+  main().then(() => process.exit(0)).catch(error => {
+    console.error(`!!! ${error.message}`);
+    process.exit(1);
+  });
+}
+
+module.exports = { main, findVolumeExit };

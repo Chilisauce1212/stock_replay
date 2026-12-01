@@ -890,3 +890,17 @@ npm run r2-mirror -- --status  # 看镜像有多少文件、最近一次成功�
 - 被新版本替换或 R2 上已删除的旧文件挪进 `.r2-mirror/.history/<时间>/`，留 30 天。一轮里要删掉某个目录一半以上的文件时不动手、只在日志里报警（多半是列目录出了问题）。
 - 软路由、阿里云、Render 不设 `R2_LOCAL_MIRROR`，行为和以前完全一样。
 - 笔记本上这两个进程（网站和 `r2-mirror`）由 `D:\workspace\autostart` 统一启动和守护，不在本仓库里。
+
+## 33. 四连板及以上的子集（复盘页单独回测用，手动跑）
+
+两个文件都从 `daily-review/四连板及以上.json` 挑，原样复制字段再加一个说明字段，写本地并上传 R2（`--no-upload` 只写本地）。不在每日更新里，四连板及以上更新后要新数据就再跑一次。
+
+```bash
+npm run four-board-early-volume   # 四连板及以上_一二板放量.json：首板或二板量 ≥ 首板前最大量 × 0.8（--min-share 可调），加 earlyVolume
+npm run four-board-volume-exit    # 四连板及以上_兑现点前日未涨停或次日涨停.json，加 volumeExit
+```
+
+- 兑现点＝复盘页默认「量能提示」（「一二板放量按基数」关）从三板起第一根触发的 K 线：当天量 ÷ 图表已加载 K 线里此前最大量 ≥ 0.8；一二板较大量是首板前最大量 0.6–1.0 倍时门槛 1.0。K 线和 `/api/kline` 一样截到首板后 30 根，30 根内没触发的不算。
+- 选入条件：兑现点前一天不是涨停，或兑现点后一天是涨停（满足任一条）。涨停＝收盘封死（`limit-up-list.js` 的 `createSealedChecker`，同花顺涨停池口径）；查不到涨停名单的不选入，日志里报 `!!!`。
+- `volumeExit`：`date` 兑现点、`dayAfterFirstBoard` 首板后第几根（2 = 三板那天）、`ratio` 量比、`factor` 门槛、`earlyShare` 一二板较大量 ÷ 首板前最大量、`prevDate`/`prevSealed`、`nextDate`/`nextSealed`（兑现点是最后一根时为 null）、`match` 命中哪条。
+- 2026-12-01 首次跑：449 条里 408 条有兑现点，选中 197 条（前日未涨停 16，次日涨停 182，两条都满足 1）。
