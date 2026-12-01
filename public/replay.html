@@ -471,6 +471,9 @@
     .intraday-info .up { color: #ff5c5c; }
     .intraday-info .down { color: #2ecc71; }
     #intradayChart { flex: 1; min-height: 0; position: relative; }
+    #intradayProfile { position: absolute; z-index: 2; pointer-events: none; }
+    .intraday-head label { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+    #intradayProfileInfo { margin-top: 0; }
     #intradayStatus { position: absolute; z-index: 3; inset: 0; display: flex; align-items: center; justify-content: center; color: #818998; font-size: 14px; pointer-events: none; }
     #portfolioOverlay {
       position: fixed;
@@ -1074,13 +1077,15 @@
     <div class="intraday-head">
       <strong id="intradayTitle"></strong>
       <span id="intradayDay"></span>
+      <label title="成交分布（volume profile）：这一天每个价位成交了多少，画在分时图右侧。红＝主动买，绿＝主动卖，灰＝中性（含集合竞价）；黄框是成交最多的价位。买卖方向是通达信逐笔自带的"><input id="intradayProfileEnabled" type="checkbox" checked onchange="toggleIntradayProfile()">成交分布</label>
       <span class="intraday-spacer"></span>
       <button type="button" id="intradayPrev" title="前一根 K 线（←）" onclick="stepIntraday(-1)">◀ 前一天</button>
       <button type="button" id="intradayNext" title="后一根已揭晓的 K 线（→）" onclick="stepIntraday(1)">后一天 ▶</button>
       <button type="button" title="关闭（Esc）" onclick="closeIntraday()">关闭</button>
     </div>
     <div class="intraday-info" id="intradayInfo"></div>
-    <div id="intradayChart"><div id="intradayStatus"></div></div>
+    <div class="intraday-info" id="intradayProfileInfo"></div>
+    <div id="intradayChart"><canvas id="intradayProfile"></canvas><div id="intradayStatus"></div></div>
   </div>
 </div>
 <script src="volume-pile.js"></script>
@@ -4662,6 +4667,7 @@
       ...quiet, priceFormat: { type: 'volume' },
     }, 1);
     intradaySeries = { percent, average, price, volume };
+    if (window.ResizeObserver) new ResizeObserver(scheduleIntradayProfile).observe(container);
     const panes = intradayChart.panes();
     if (panes.length > 1) {
       panes[0].setStretchFactor(3);
@@ -4670,6 +4676,7 @@
     intradayChart.subscribeCrosshairMove(param => {
       const point = param.time ? intradayView?.byTime?.get(param.time) : null;
       updateIntradayInfo(point || null);
+      updateIntradayProfileInfo(param.point && param.paneIndex === 0 ? param.point.y : null);
     });
   }
 
@@ -4775,6 +4782,116 @@
     intradaySeries.volume.setData(volumes);
     intradayChart.timeScale().fitContent();
     updateIntradayInfo(null);
+    scheduleIntradayProfile();
+  }
+
+  // ----- 成交分布（volume profile）：各价位成交量画成分时图右侧的横条 -----
+  const INTRADAY_PROFILE_STORAGE_KEY = 'kline-intraday-profile:v1';
+  let intradayProfileEnabled = true;
+  try { intradayProfileEnabled = localStorage.getItem(INTRADAY_PROFILE_STORAGE_KEY) !== 'off'; } catch { intradayProfileEnabled = true; }
+  { const box = document.getElementById('intradayProfileEnabled'); if (box) box.checked = intradayProfileEnabled; }
+  let intradayProfileRows = []; // 当前画出来的行 { top, bottom, low, high, buy, sell, neutral, total }
+  let intradayProfileFrame = 0;
+
+  function toggleIntradayProfile() {
+    intradayProfileEnabled = document.getElementById('intradayProfileEnabled').checked;
+    try { localStorage.setItem(INTRADAY_PROFILE_STORAGE_KEY, intradayProfileEnabled ? 'on' : 'off'); } catch { /* 只在本次生效 */ }
+    drawIntradayProfile();
+  }
+
+  // 图表排版（autoSize、setData）要到下一帧才稳定，等两帧再按价格坐标画
+  function scheduleIntradayProfile() {
+    cancelAnimationFrame(intradayProfileFrame);
+    intradayProfileFrame = requestAnimationFrame(() => {
+      // 换日期、窗口大小变了之后时间轴要重新铺满，否则开头几分钟会被切掉
+      if (intradayChart && intradayView?.data) intradayChart.timeScale().fitContent();
+      intradayProfileFrame = requestAnimationFrame(drawIntradayProfile);
+    });
+  }
+
+  function drawIntradayProfile() {
+    const canvas = document.getElementById('intradayProfile');
+    const profile = intradayView?.data?.profile;
+    intradayProfileRows = [];
+    if (!intradayChart || !intradayProfileEnabled || !profile?.length) {
+      canvas.style.display = 'none';
+      updateIntradayProfileInfo(null);
+      return;
+    }
+    const left = intradayChart.priceScale('left').width();
+    const width = intradayChart.timeScale().width();
+    const height = intradayChart.panes()[0].getHeight();
+    if (!(width > 0) || !(height > 0)) return;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.style.display = '';
+    canvas.style.left = `${left}px`;
+    canvas.style.top = '0px';
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const context = canvas.getContext('2d');
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    // 一分钱对应的像素；不足 3 像素时把相邻价位并成 3 像素高的一行
+    const top = intradaySeries.price.priceToCoordinate(profile[profile.length - 1][0]);
+    const perCent = Math.abs(intradaySeries.price.priceToCoordinate(profile[0][0]) - intradaySeries.price.priceToCoordinate(profile[0][0] + 0.01));
+    if (top === null || !(perCent > 0)) return;
+    const rowHeight = Math.max(3, perCent);
+    const rows = new Map();
+    for (const [price, buy, sell, neutral] of profile) {
+      const y = intradaySeries.price.priceToCoordinate(price);
+      if (y === null) continue;
+      const key = Math.round((y - top) / rowHeight);
+      const row = rows.get(key) || { top: top + key * rowHeight - rowHeight / 2, low: price, high: price, buy: 0, sell: 0, neutral: 0, total: 0 };
+      row.low = Math.min(row.low, price);
+      row.high = Math.max(row.high, price);
+      row.buy += buy;
+      row.sell += sell;
+      row.neutral += neutral;
+      row.total += buy + sell + neutral;
+      rows.set(key, row);
+    }
+    intradayProfileRows = [...rows.values()].map(row => ({ ...row, bottom: row.top + rowHeight }));
+    const peak = intradayProfileRows.reduce((best, row) => (row.total > best.total ? row : best), intradayProfileRows[0]);
+    const maxWidth = width * 0.38;
+    const gap = rowHeight >= 4 ? 1 : 0;
+    for (const row of intradayProfileRows) {
+      let right = width;
+      for (const [volume, color] of [[row.buy, 'rgba(255,51,51,0.42)'], [row.sell, 'rgba(0,176,80,0.42)'], [row.neutral, 'rgba(129,137,152,0.42)']]) {
+        const barWidth = volume / peak.total * maxWidth;
+        if (!(barWidth > 0)) continue;
+        context.fillStyle = color;
+        context.fillRect(right - barWidth, row.top, barWidth, rowHeight - gap);
+        right -= barWidth;
+      }
+    }
+    // 成交最多的价位描黄框
+    context.strokeStyle = 'rgba(240,185,11,0.9)';
+    context.lineWidth = 1;
+    context.strokeRect(width - maxWidth + 0.5, peak.top + 0.5, maxWidth - 1, Math.max(2, rowHeight - gap - 1));
+    intradayView.profilePeak = peak;
+    updateIntradayProfileInfo(null);
+  }
+
+  function intradayProfileRowText(row) {
+    const total = intradayView.data.volume;
+    const price = row.high > row.low ? `${row.low.toFixed(2)}–${row.high.toFixed(2)}` : row.low.toFixed(2);
+    const share = total > 0 ? `，占全天 ${(row.total / total * 100).toFixed(1)}%` : '';
+    return `${price}：${(row.total / 10000).toFixed(2)} 万手${share}（买 ${row.buy} 卖 ${row.sell} 中性 ${row.neutral}）`;
+  }
+
+  // 没有悬停时显示成交最多的价位；光标在价格区时显示光标所在价位
+  function updateIntradayProfileInfo(y) {
+    const node = document.getElementById('intradayProfileInfo');
+    if (!intradayProfileEnabled || !intradayProfileRows.length || !intradayView?.data) {
+      node.textContent = '';
+      return;
+    }
+    const row = y === null ? null : intradayProfileRows.find(item => y >= item.top && y < item.bottom);
+    if (row) node.textContent = `光标价位 ${intradayProfileRowText(row)}`;
+    else if (y === null && intradayView.profilePeak) node.textContent = `成交最多 ${intradayProfileRowText(intradayView.profilePeak)}`;
+    else node.textContent = y === null ? '' : '光标价位没有成交';
   }
 
   async function openIntraday(date) {
@@ -4799,7 +4916,7 @@
       if (!data) {
         status.textContent = '加载分时数据…';
         const prev = index > 0 ? chartDate(fullData[index - 1].date) : '';
-        const response = await fetch(`/api/intraday?code=${encodeURIComponent(code)}&date=${encodeURIComponent(date)}&prev=${encodeURIComponent(prev)}&v=2`);
+        const response = await fetch(`/api/intraday?code=${encodeURIComponent(code)}&date=${encodeURIComponent(date)}&prev=${encodeURIComponent(prev)}&v=3`);
         const payload = await response.json();
         if (payload.status_code !== 0) throw new Error(payload.msg || '分时数据获取失败');
         data = payload;
@@ -4812,6 +4929,7 @@
       if (requestId !== intradayRequestId) return;
       for (const series of Object.values(intradaySeries)) series.setData([]);
       intradayView = { date };
+      drawIntradayProfile();
       document.getElementById('intradayInfo').textContent = '';
       status.textContent = error.message;
     }
