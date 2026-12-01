@@ -8,9 +8,12 @@
 // 断板当天提示、次日又涨停的反包也按「当天不涨停算合理」不选。
 // 三板低开（三板开盘价低于二板收盘价，开盘涨幅 < 0%）的票不要（2026-12-02 用户要求），--keep-low-open 保留。
 // 存成 daily-review/四连板及以上_兑现点不合理.json，给复盘页单独回测。
+// 另外把图表上（首板后约一个月）一直没触发兑现点的票存成 daily-review/四连板及以上_没有兑现点.json（2026-12-02 用户要求），
+// 不看三板是否低开；加 noVolumeExit（首板后图表上有几根 K 线、最后一根的日期、ongoing＝首板到现在还不满一个月，后面还可能触发）。
+// 注意：/api/kline 最多留首板后 30 根，但同花顺接口只给到首板日之后一个月，实际是 16–22 根。
 // 兑现点＝复盘页默认设置（量能提示开、「一二板放量按基数」开、倍数 1.8，2026-12-01 起的默认）下，从三板起第一根触发的 K 线：
 //   一二板放量的票（首板量 ≥ 首板前最大量 × 0.8 用首板量当基数；只有二板达到时用首板、二板平均量）：当天量 ≥ 基数 × 倍数；
-//   其余的票：当天量 ÷ 此前最大量 ≥ 门槛，此前最大量＝图表已加载 K 线（同花顺接口一次约 350 根，复盘页只显示首板后 30 根）里
+//   其余的票：当天量 ÷ 此前最大量 ≥ 门槛，此前最大量＝图表已加载 K 线（同花顺接口一次约 350 根，复盘页只显示到首板后约一个月，16–22 根）里
 //   当天之前的最大成交量；门槛默认 0.8，一二板较大量是首板前最大量的 0.6–1.0 倍时提到 1.0。
 //   和 public/replay.html 的 volumeRiskContext 一致。--no-early-base 相当于页面上关掉「一二板放量按基数」。
 // 涨停＝收盘封死（同花顺涨停池 / 问财口径，limit-up-list.js 的 createSealedChecker），不是「收盘价等于涨停价」。
@@ -26,6 +29,7 @@ const { createSealedChecker } = require('./limit-up-list');
 const REVIEW_DIR = path.join(__dirname, 'daily-review');
 const SOURCE_FILE = path.join(REVIEW_DIR, '四连板及以上.json');
 const OUTPUT_NAME = '四连板及以上_兑现点不合理.json';
+const NO_EXIT_OUTPUT_NAME = '四连板及以上_没有兑现点.json';
 // 和 public/replay.html 的常量、/api/kline 的窗口保持一致
 const VOLUME_RISK_GLOBAL = 0.8;
 const VOLUME_RISK_RAISED = 1.0;
@@ -52,7 +56,7 @@ function parseArgs(argv) {
   return options;
 }
 
-// 复盘页图表上的 K 线：和 /api/kline 一样截到首板前 500 根、首板后 30 根
+// 复盘页图表上的 K 线：和 /api/kline 一样截到首板前 500 根、首板后 30 根（接口只给到首板后一个月，实际到不了 30 根）
 async function replayBars(item) {
   let lastError;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -126,6 +130,13 @@ async function main(argv = process.argv.slice(2)) {
   const results = new Map();
   const failed = [];
   let noExit = 0;
+  const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  // 和 fetchThsKlineData 的 end_time 一样：首板日期的下个月同一天
+  const oneMonthAfter = date => {
+    const [year, month, day] = date.split('-').map(Number);
+    return new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
+  };
+  const noExitInfo = new Map();
   let next = 0;
   await Promise.all(Array.from({ length: options.workers }, async () => {
     while (next < source.length) {
@@ -135,6 +146,8 @@ async function main(argv = process.argv.slice(2)) {
         const exit = findVolumeExit(bars, item.date, options);
         if (!exit) {
           noExit++;
+          const barsAfter = bars.length - 1 - bars.findIndex(bar => bar.date === item.date);
+          noExitInfo.set(item.id, { barsAfterFirstBoard: barsAfter, lastDate: bars[bars.length - 1].date, ongoing: oneMonthAfter(item.date) > today });
           continue;
         }
         const prevSealed = await isSealed(item.code, exit.prevDate);
@@ -163,7 +176,7 @@ async function main(argv = process.argv.slice(2)) {
     .filter(item => results.get(item.id)?.match.length && !lowOpen(results.get(item.id)))
     .map(item => ({ ...item, volumeExit: results.get(item.id) }));
   const count = label => picked.filter(item => item.volumeExit.match.includes(label)).length;
-  console.log(`四连板及以上 ${source.length} 条：有兑现点 ${withExit.length} 条，首板后 ${REPLAY_AFTER_COUNT} 根内没触发 ${noExit} 条`);
+  console.log(`四连板及以上 ${source.length} 条：有兑现点 ${withExit.length} 条，图表上（首板后约一个月）没触发 ${noExit} 条`);
   console.log(`规则：${options.earlyBase ? `一二板放量按基数 × ${options.baseMultiple}，其余按此前最大量` : '全部按此前最大量'}；按基数触发 ${withExit.filter(exit => exit.rule !== '此前最大量').length} 条`);
   console.log(`选中 ${picked.length} 条（卖早 ${count('卖早')}，卖晚 ${count('卖晚')}）${options.keepLowOpen ? '' : `；另有 ${droppedLowOpen} 条三板低开的已去掉`}`);
   const noNext = withExit.filter(exit => !exit.nextDate).length;
@@ -173,9 +186,17 @@ async function main(argv = process.argv.slice(2)) {
   if (failed.length > source.length * 0.05) throw new Error('K 线失败超过 5%，没写入');
   fs.writeFileSync(path.join(REVIEW_DIR, OUTPUT_NAME), `${JSON.stringify(picked, null, 2)}\n`, 'utf8');
   console.log(`已写入 daily-review/${OUTPUT_NAME}`);
+  const withoutExit = source
+    .filter(item => noExitInfo.has(item.id))
+    .map(item => ({ ...item, noVolumeExit: noExitInfo.get(item.id) }));
+  fs.writeFileSync(path.join(REVIEW_DIR, NO_EXIT_OUTPUT_NAME), `${JSON.stringify(withoutExit, null, 2)}
+`, 'utf8');
+  console.log(`已写入 daily-review/${NO_EXIT_OUTPUT_NAME}：${withoutExit.length} 条（其中首板到现在不满一个月、还可能触发的 ${withoutExit.filter(item => item.noVolumeExit.ongoing).length} 条）`);
   if (options.upload && r2Client) {
     await writeJson(`daily-review/${OUTPUT_NAME}`, picked, { allowShrink: true });
     console.log(`已上传 R2 daily-review/${OUTPUT_NAME}`);
+    await writeJson(`daily-review/${NO_EXIT_OUTPUT_NAME}`, withoutExit, { allowShrink: true });
+    console.log(`已上传 R2 daily-review/${NO_EXIT_OUTPUT_NAME}`);
   }
 }
 
