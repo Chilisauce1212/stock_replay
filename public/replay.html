@@ -4677,6 +4677,14 @@
     return amount >= 1e8 ? `${(amount / 1e8).toFixed(2)} 亿` : `${(amount / 1e4).toFixed(amount >= 1e6 ? 0 : 1)} 万`;
   }
 
+  // 开盘到光标所在这一分钟结束的累计量、额，以及占全天的比例
+  function intradayCumulativeText(point) {
+    const sum = intradayView?.cumulative?.get(point);
+    if (!sum) return '';
+    const share = intradayView.data.volume > 0 ? `（全天的 ${(sum.volume / intradayView.data.volume * 100).toFixed(0)}%）` : '';
+    return ` · 累计量 ${(sum.volume / 10000).toFixed(2)} 万手${share} · 累计额 ${intradayAmount(sum.amount)}`;
+  }
+
   function intradayColored(value, base, text) {
     const className = value > base ? 'up' : value < base ? 'down' : '';
     return `<span class="${className}">${text}</span>`;
@@ -4693,7 +4701,7 @@
     const pct = value => `${value >= previousClose ? '+' : ''}${((value / previousClose - 1) * 100).toFixed(2)}%`;
     const priced = value => intradayColored(value, previousClose, value.toFixed(2));
     if (point) {
-      node.innerHTML = `${point.time} · 价 ${priced(point.price)} ${intradayColored(point.price, previousClose, pct(point.price))} ${point.high > point.low ? ` · 高 ${priced(point.high)} 低 ${priced(point.low)}` : ''} · 均价 ${priced(point.average)} · 量 ${point.volume} 手 · 额 ${intradayAmount(point.amount)}`;
+      node.innerHTML = `${point.time} · 价 ${priced(point.price)} ${intradayColored(point.price, previousClose, pct(point.price))} ${point.high > point.low ? ` · 高 ${priced(point.high)} 低 ${priced(point.low)}` : ''} · 均价 ${priced(point.average)} · 量 ${point.volume} 手 · 额 ${intradayAmount(point.amount)}${intradayCumulativeText(point)}`;
       return;
     }
     node.innerHTML = `昨收 ${previousClose.toFixed(2)} · 开 ${priced(data.open)} · 高 ${priced(data.high)} · 低 ${priced(data.low)} · 收 ${priced(data.close)} ${intradayColored(data.close, previousClose, pct(data.close))} · 量 ${Math.round(data.volume / 100) / 100} 万手 · 额 ${intradayAmount(data.amount)}${intradayView.adjusted ? ' · 价格为当时成交价（日 K 是前复权）' : ''}`;
@@ -4722,6 +4730,9 @@
     const percents = [];
     const volumes = [];
     let last = previousClose;
+    let totalVolume = 0;
+    let totalAmount = 0;
+    const cumulative = new Map();
     // 每分钟画 4 个点（开、先到的极值、后到的极值、收，间隔 15 秒），分钟内的走势不丢：
     // 开盘一分钟内探底再拉到涨停的票，只画分钟收盘价会像涨停开盘
     for (const minute of data.minutes) {
@@ -4732,6 +4743,10 @@
       const low = minute.low ?? minute.price;
       const path = minute.highFirst ? [open, high, low, minute.price] : [open, low, high, minute.price];
       const color = minute.price > last ? '#ff3333' : minute.price < last ? '#00b050' : '#818998';
+      // 开盘到这一分钟结束的累计成交量（手）、成交额，悬停时显示
+      totalVolume += minute.volume;
+      totalAmount += minute.amount;
+      cumulative.set(minute, { volume: totalVolume, amount: totalAmount });
       path.forEach((value, step) => {
         const time = start + step * 15;
         byTime.set(time, minute);
@@ -4742,7 +4757,7 @@
       });
       last = minute.price;
     }
-    intradayView = { date, data, previousClose, range, byTime, adjusted: Math.abs(data.close - klineClose) > 0.011 };
+    intradayView = { date, data, previousClose, range, byTime, cumulative, adjusted: Math.abs(data.close - klineClose) > 0.011 };
     for (const line of intradayLines) {
       try { intradaySeries.price.removePriceLine(line); } catch { /* 已不在 */ }
     }
