@@ -12,6 +12,7 @@ const pnlKey = (code, date) => `${code}|${date}`;
 const app = express();
 const PORT = process.env.PORT || 3000;
 const USE_LOCAL_JSON = process.env.USE_LOCAL_JSON === 'true';
+const { getIntraday, warmUp: warmUpIntraday } = require('./intraday');
 const DAILY_REVIEW_DIR = path.join(__dirname, 'daily-review');
 const CHAIN_STOCKS_FILE = '连板股票.json';
 const TEST_CASE_DIR = path.join(__dirname, 'test-cases');
@@ -803,6 +804,28 @@ app.get('/api/kline', async (req, res) => {
   }
 });
 
+// 分时图：某只股票某天的分钟数据（通达信逐笔汇总，见 intraday.js）。价格不复权。
+app.get('/api/intraday', async (req, res) => {
+  const code = String(req.query.code || '').trim().slice(0, 6);
+  const date = String(req.query.date || '').trim();
+  if (!/^\d{6}$/.test(code) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return res.status(400).json({ status_code: -1, msg: '参数错误' });
+  }
+  try {
+    const data = await getIntraday(code, date);
+    // prev＝前一个交易日（页面从日 K 里取）：顺便给出那天的真实收盘价当昨收，取不到就不给
+    const prev = String(req.query.prev || '').trim();
+    let previousClose = null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(prev) && prev < date) {
+      previousClose = await getIntraday(code, prev).then(day => day.close, () => null);
+    }
+    res.set('Cache-Control', date < new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10) ? 'private, max-age=86400' : 'no-store');
+    res.json({ status_code: 0, ...data, previousClose });
+  } catch (err) {
+    res.status(502).json({ status_code: -1, msg: `分时数据获取失败: ${err.message}` });
+  }
+});
+
 async function computeReviewPnl(code, date, name, worker) {
   const kline = processThsValues(await fetchThsKlineData(code, date));
   const result = await calcReviewPnl({ code, name, date, tradingDates: kline.map(item => item.date), worker });
@@ -964,6 +987,7 @@ app.get('/api/review-pnl', async (req, res) => {
 if (require.main === module) {
   app.listen(PORT, () => {
     console.log(`服务启动成功: http://localhost:${PORT}`);
+    warmUpIntraday();
   });
 }
 

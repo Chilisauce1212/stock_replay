@@ -437,6 +437,41 @@
       color: #8bd5ff;
     }
     #portfolioOverlay[hidden] { display: none; }
+    /* 分时图弹层（双击日 K 或点「分时」打开） */
+    #intradayOverlay {
+      position: fixed;
+      z-index: 30;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px;
+      box-sizing: border-box;
+      background: rgba(0, 0, 0, 0.72);
+      white-space: normal;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    #intradayOverlay[hidden] { display: none; }
+    .intraday-dialog {
+      display: flex;
+      flex-direction: column;
+      width: min(1000px, 100%);
+      height: min(620px, 96dvh);
+      padding: 10px;
+      box-sizing: border-box;
+      border: 1px solid #526176;
+      background: #111419;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+    }
+    .intraday-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: #b0b8c4; }
+    .intraday-head strong { color: #f0b90b; font-size: 15px; }
+    .intraday-head .intraday-spacer { flex: 1; }
+    .intraday-head button { padding: 4px 10px; }
+    .intraday-info { min-height: 18px; margin: 4px 0; font-size: 12px; color: #b0b8c4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .intraday-info .up { color: #ff5c5c; }
+    .intraday-info .down { color: #2ecc71; }
+    #intradayChart { flex: 1; min-height: 0; position: relative; }
+    #intradayStatus { position: absolute; z-index: 3; inset: 0; display: flex; align-items: center; justify-content: center; color: #818998; font-size: 14px; pointer-events: none; }
     #portfolioOverlay {
       position: fixed;
       z-index: 20;
@@ -839,6 +874,7 @@
       <div class="legend">
         <button id="portfolioButton" class="portfolio-button" type="button" hidden onclick="openPortfolioDialog('account')">账户</button>
         <button id="volumePilePanelToggle" type="button" aria-expanded="false" aria-controls="volumePilePanel" onclick="toggleVolumePilePanel()">量堆设置</button>
+        <button id="intradayButton" type="button" title="看十字光标所在那根日 K 当天的分时图（没选时看最新一根）。电脑上也可以直接双击 K 线。只能看已经揭晓的 K 线" onclick="openIntradayForHovered()">分时</button>
         <span id="codeVal" style="color: #f0b90b;">股票代码: --</span>
         <span id="amountVal" style="color: #b0b8c4;">成交金额: --</span>
         <span id="freeFloatVal" style="color: #b0b8c4;" title="首板日的自由流通市值（问财）">自由流通: --</span>
@@ -1030,6 +1066,20 @@
   </div>
 </div>
 
+<div id="intradayOverlay" hidden onclick="closeIntraday(event)">
+  <div class="intraday-dialog" role="dialog" aria-label="分时图">
+    <div class="intraday-head">
+      <strong id="intradayTitle"></strong>
+      <span id="intradayDay"></span>
+      <span class="intraday-spacer"></span>
+      <button type="button" id="intradayPrev" title="前一根 K 线（←）" onclick="stepIntraday(-1)">◀ 前一天</button>
+      <button type="button" id="intradayNext" title="后一根已揭晓的 K 线（→）" onclick="stepIntraday(1)">后一天 ▶</button>
+      <button type="button" title="关闭（Esc）" onclick="closeIntraday()">关闭</button>
+    </div>
+    <div class="intraday-info" id="intradayInfo"></div>
+    <div id="intradayChart"><div id="intradayStatus"></div></div>
+  </div>
+</div>
 <script src="volume-pile.js"></script>
 <script>
   let fullData = [];
@@ -3794,11 +3844,19 @@
         const date = typeof param.time === 'string'
           ? param.time
           : `${param.time.year}-${String(param.time.month).padStart(2, '0')}-${String(param.time.day).padStart(2, '0')}`;
+        intradayHoveredDate = date;
         const hoveredData = fullData.find(item => String(item.date || '').split('T')[0] === date);
         document.getElementById('amountVal').innerText = formatAmount(hoveredData?.amount);
         updateVolumePileInfo(param.time);
         updateVolumeRiskInfo(date);
       }
+    });
+    // 双击日 K 看当天分时（选择模式下不触发，避免和点选冲突）
+    chart.subscribeDblClick(param => {
+      if (klineSelectionMode || !param.time || !param.seriesData?.get(candlestickSeries)) return;
+      openIntraday(typeof param.time === 'string'
+        ? param.time
+        : `${param.time.year}-${String(param.time.month).padStart(2, '0')}-${String(param.time.day).padStart(2, '0')}`);
     });
     chart.subscribeClick(param => {
       if (!klineSelectionMode || !param.time || !param.point || !param.seriesData) return;
@@ -4503,8 +4561,224 @@
     startNextCase();
   }
 
+  // ===== 分时图（2026-12-01）：双击日 K 或点「分时」，看那一天的分钟走势。数据来自 /api/intraday（通达信逐笔按分钟汇总） =====
+  // 只能看已经揭晓的 K 线（fullData 的前 currentIndex 根），不会提前看到后面的走势。
+  // 逐笔是当时的真实成交价，日 K 是前复权：昨收用前一个交易日的真实收盘价；它和按日 K 涨幅折算的昨收
+  // （分时收盘价 × 日 K 昨收 ÷ 日 K 收盘）差得多时是除权除息日，改用折算值，涨跌幅和日 K 一致。
+  let intradayHoveredDate = '';
+  let intradayChart = null;
+  let intradaySeries = null;
+  let intradayLines = [];
+  let intradayView = null; // 当前显示的 { date, data, previousClose, range, byTime }
+  let intradayRequestId = 0;
+  const intradayCache = new Map();
+
+  function intradayLimitRatio() {
+    const code = String(activeCase?.code || '');
+    if (/ST/i.test(activeCase?.stockName || '')) return 0.05;
+    if (/^(300|301|688|689)/.test(code)) return 0.2;
+    if (/^(4|8|92)/.test(code)) return 0.3;
+    return 0.1;
+  }
+
+  function intradayRevealedIndex(date) {
+    const index = fullData.findIndex(item => chartDate(item.date) === date);
+    return index >= 0 && index < currentIndex ? index : -1;
+  }
+
+  function openIntradayForHovered() {
+    const latest = currentIndex > 0 ? chartDate(fullData[currentIndex - 1]?.date) : '';
+    openIntraday(intradayRevealedIndex(intradayHoveredDate) >= 0 ? intradayHoveredDate : latest);
+  }
+
+  function closeIntraday(event) {
+    if (event && event.target !== document.getElementById('intradayOverlay')) return;
+    document.getElementById('intradayOverlay').hidden = true;
+    intradayRequestId++;
+  }
+
+  function stepIntraday(step) {
+    if (!intradayView) return;
+    const index = intradayRevealedIndex(intradayView.date) + step;
+    if (index < 0 || index >= currentIndex) return;
+    openIntraday(chartDate(fullData[index].date));
+  }
+
+  function ensureIntradayChart() {
+    if (intradayChart) return;
+    const container = document.getElementById('intradayChart');
+    const symmetric = scale => () => (intradayView?.range
+      ? { priceRange: { minValue: scale(-intradayView.range), maxValue: scale(intradayView.range) } }
+      : null);
+    intradayChart = LightweightCharts.createChart(container, {
+      autoSize: true,
+      layout: { background: { type: 'solid', color: '#111419' }, textColor: '#818998', attributionLogo: false, panes: { separatorColor: '#2b2f36' } },
+      grid: { vertLines: { color: '#1e232a' }, horzLines: { color: '#1e232a' } },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Magnet },
+      rightPriceScale: { borderColor: '#2b2f36', scaleMargins: { top: 0.04, bottom: 0.04 } },
+      leftPriceScale: { visible: true, borderColor: '#2b2f36', scaleMargins: { top: 0.04, bottom: 0.04 } },
+      timeScale: { borderColor: '#2b2f36', timeVisible: true, secondsVisible: false },
+      handleScroll: false,
+      handleScale: false,
+    });
+    const quiet = { priceLineVisible: false, lastValueVisible: false };
+    const percent = intradayChart.addSeries(LightweightCharts.LineSeries, {
+      ...quiet, priceScaleId: 'left', color: 'rgba(0,0,0,0)', lineWidth: 1, crosshairMarkerVisible: false,
+      priceFormat: { type: 'custom', minMove: 0.01, formatter: value => `${value > 0 ? '+' : ''}${value.toFixed(2)}%` },
+      autoscaleInfoProvider: symmetric(range => range / intradayView.previousClose * 100),
+    });
+    const average = intradayChart.addSeries(LightweightCharts.LineSeries, {
+      ...quiet, color: '#f0b90b', lineWidth: 1, crosshairMarkerVisible: false,
+      autoscaleInfoProvider: symmetric(range => intradayView.previousClose + range),
+    });
+    const price = intradayChart.addSeries(LightweightCharts.LineSeries, {
+      ...quiet, color: '#e8eaed', lineWidth: 1,
+      autoscaleInfoProvider: symmetric(range => intradayView.previousClose + range),
+    });
+    const volume = intradayChart.addSeries(LightweightCharts.HistogramSeries, {
+      ...quiet, priceFormat: { type: 'volume' },
+    }, 1);
+    intradaySeries = { percent, average, price, volume };
+    const panes = intradayChart.panes();
+    if (panes.length > 1) {
+      panes[0].setStretchFactor(3);
+      panes[1].setStretchFactor(1);
+    }
+    intradayChart.subscribeCrosshairMove(param => {
+      const point = param.time ? intradayView?.byTime?.get(param.time) : null;
+      updateIntradayInfo(point || null);
+    });
+  }
+
+  function intradayAmount(amount) {
+    return amount >= 1e8 ? `${(amount / 1e8).toFixed(2)} 亿` : `${(amount / 1e4).toFixed(amount >= 1e6 ? 0 : 1)} 万`;
+  }
+
+  function intradayColored(value, base, text) {
+    const className = value > base ? 'up' : value < base ? 'down' : '';
+    return `<span class="${className}">${text}</span>`;
+  }
+
+  // 没有悬停时显示全天的开高低收；悬停时显示那一分钟
+  function updateIntradayInfo(point) {
+    const node = document.getElementById('intradayInfo');
+    if (!intradayView?.data) {
+      node.textContent = '';
+      return;
+    }
+    const { data, previousClose } = intradayView;
+    const pct = value => `${value >= previousClose ? '+' : ''}${((value / previousClose - 1) * 100).toFixed(2)}%`;
+    const priced = value => intradayColored(value, previousClose, value.toFixed(2));
+    if (point) {
+      node.innerHTML = `${point.time} · 价 ${priced(point.price)} ${intradayColored(point.price, previousClose, pct(point.price))} · 均价 ${priced(point.average)} · 量 ${point.volume} 手 · 额 ${intradayAmount(point.amount)}`;
+      return;
+    }
+    node.innerHTML = `昨收 ${previousClose.toFixed(2)} · 开 ${priced(data.open)} · 高 ${priced(data.high)} · 低 ${priced(data.low)} · 收 ${priced(data.close)} ${intradayColored(data.close, previousClose, pct(data.close))} · 量 ${Math.round(data.volume / 100) / 100} 万手 · 额 ${intradayAmount(data.amount)}${intradayView.adjusted ? ' · 价格为当时成交价（日 K 是前复权）' : ''}`;
+  }
+
+  function renderIntraday(date, data) {
+    const index = intradayRevealedIndex(date);
+    if (index < 0) return;
+    const candle = fullData[index];
+    const previous = index > 0 ? fullData[index - 1] : null;
+    const klineClose = Number(candle.close);
+    const derivedClose = previous && klineClose > 0
+      ? Math.round(data.close * Number(previous.close) / klineClose * 100) / 100
+      : data.open;
+    const previousClose = data.previousClose > 0 && Math.abs(data.previousClose / derivedClose - 1) < 0.004
+      ? data.previousClose
+      : derivedClose;
+    const ratio = intradayLimitRatio();
+    const limitUp = Math.round(previousClose * (1 + ratio) * 100 + 1e-6) / 100;
+    const limitDown = Math.round(previousClose * (1 - ratio) * 100 + 1e-6) / 100;
+    const range = Math.max(data.high - previousClose, previousClose - data.low, previousClose * 0.02) * 1.06;
+    const [year, month, day] = date.split('-').map(Number);
+    const byTime = new Map();
+    const prices = [];
+    const averages = [];
+    const percents = [];
+    const volumes = [];
+    let last = previousClose;
+    for (const minute of data.minutes) {
+      const [hour, min] = minute.time.split(':').map(Number);
+      const time = Date.UTC(year, month - 1, day, hour, min) / 1000;
+      byTime.set(time, minute);
+      prices.push({ time, value: minute.price });
+      averages.push({ time, value: minute.average });
+      percents.push({ time, value: (minute.price / previousClose - 1) * 100 });
+      volumes.push({ time, value: minute.volume, color: minute.price > last ? '#ff3333' : minute.price < last ? '#00b050' : '#818998' });
+      last = minute.price;
+    }
+    intradayView = { date, data, previousClose, range, byTime, adjusted: Math.abs(data.close - klineClose) > 0.011 };
+    for (const line of intradayLines) {
+      try { intradaySeries.price.removePriceLine(line); } catch { /* 已不在 */ }
+    }
+    intradayLines = [];
+    const addLine = (value, color, title) => {
+      if (Math.abs(value - previousClose) > range) return;
+      intradayLines.push(intradaySeries.price.createPriceLine({ price: value, color, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title }));
+    };
+    addLine(previousClose, '#818998', '');
+    addLine(limitUp, '#ff3333', '涨停');
+    addLine(limitDown, '#00b050', '跌停');
+    intradaySeries.price.setData(prices);
+    intradaySeries.average.setData(averages);
+    intradaySeries.percent.setData(percents);
+    intradaySeries.volume.setData(volumes);
+    intradayChart.timeScale().fitContent();
+    updateIntradayInfo(null);
+  }
+
+  async function openIntraday(date) {
+    const index = intradayRevealedIndex(date);
+    if (!activeCase?.code || index < 0) return;
+    const code = String(activeCase.code).slice(0, 6);
+    const overlay = document.getElementById('intradayOverlay');
+    const status = document.getElementById('intradayStatus');
+    overlay.hidden = false;
+    ensureIntradayChart();
+    const weekday = '日一二三四五六'[new Date(`${date}T00:00:00Z`).getUTCDay()];
+    document.getElementById('intradayTitle').textContent = `${isDailyReviewSource() ? activeCase.stockName || code : code} 分时`;
+    document.getElementById('intradayDay').textContent = `${date} 周${weekday}`;
+    document.getElementById('intradayPrev').disabled = index <= 0;
+    document.getElementById('intradayNext').disabled = index + 1 >= currentIndex;
+    // 先记下要看的日期（换天按钮按它算），数据到了再画
+    intradayView = { ...(intradayView || {}), date };
+    const requestId = ++intradayRequestId;
+    const key = `${code}|${date}`;
+    try {
+      let data = intradayCache.get(key);
+      if (!data) {
+        status.textContent = '加载分时数据…';
+        const prev = index > 0 ? chartDate(fullData[index - 1].date) : '';
+        const response = await fetch(`/api/intraday?code=${encodeURIComponent(code)}&date=${encodeURIComponent(date)}&prev=${encodeURIComponent(prev)}`);
+        const payload = await response.json();
+        if (payload.status_code !== 0) throw new Error(payload.msg || '分时数据获取失败');
+        data = payload;
+        intradayCache.set(key, data);
+      }
+      if (requestId !== intradayRequestId) return;
+      status.textContent = '';
+      renderIntraday(date, data);
+    } catch (error) {
+      if (requestId !== intradayRequestId) return;
+      for (const series of Object.values(intradaySeries)) series.setData([]);
+      intradayView = { date };
+      document.getElementById('intradayInfo').textContent = '';
+      status.textContent = error.message;
+    }
+  }
+
   // 快捷键推进
   window.addEventListener('keydown', (e) => {
+    if (!document.getElementById('intradayOverlay').hidden) {
+      // 分时图打开时：Esc 关闭，←→ 换天，空格不推进 K 线
+      if (e.code === 'Escape') closeIntraday();
+      else if (e.code === 'ArrowLeft') stepIntraday(-1);
+      else if (e.code === 'ArrowRight') stepIntraday(1);
+      if (['Escape', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+      return;
+    }
     if (e.code === 'Space') {
       e.preventDefault();
       nextStep();

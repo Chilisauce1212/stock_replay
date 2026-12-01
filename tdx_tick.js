@@ -193,6 +193,7 @@ class Worker {
     this.delay = delay;
     this.conn = null;
     this.host = null;
+    this.requestTimeoutMs = 8000; // 单次请求等多久算超时；分时图（intraday.js）调小，超时后更快换服务器
   }
 
   async _connect() {
@@ -222,7 +223,7 @@ class Worker {
     const pages = [];
     let start = 0;
     for (;;) {
-      const body = await this.conn.request(histTransactionPkg(market, code, start, PAGE, ymd));
+      const body = await this.conn.request(histTransactionPkg(market, code, start, PAGE, ymd), this.requestTimeoutMs);
       const rows = parseTicks(body);
       if (!rows.length) break;
       pages.push(rows);

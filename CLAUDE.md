@@ -21,6 +21,7 @@
 A 股打板复盘工具：生成「一进二」等回测用例和每日复盘数据，在网页上逐只回放 K 线练习买卖（`public/replay.html`），并做新闻、题材、量能等辅助判断。
 
 - 网站：`server.js`（Express，`npm start`，端口读 `PORT`，默认 3000）。页面在 `public/`，复盘页 `public/replay.html`，量堆指标 `public/volume-pile.js`。线上还有 Render 部署（从 GitHub 拉代码）。
+- 分时图（2026-12-01）：复盘页双击日 K（手机点信息栏的「分时」按钮）看那一天的分钟走势，`/api/intraday`（`intraday.js`）把通达信逐笔（`tdx_tick.js`）按分钟汇总，已收盘的日子存 `reports/intraday-cache/`。只能看已揭晓的 K 线。价格是当时成交价（不复权），昨收用前一交易日真实收盘，除权日按日 K 涨幅折算。个别通达信服务器对某些日期会读超时，分时图把单次超时设成 2.5 秒后换服务器。
 - 数据存储：Cloudflare R2（`r2-storage.js`，`.env` 配 R2）。`daily-review/` 是 R2 的本地副本；`reports/` 是本地缓存和中间产物（新闻正文缓存很大）。
 - 每日更新：`daily-update.js`（步骤写在文件头注释）：今日首板（含新闻判断、自由流通市值）→ 当年一进二回测 → 四连板及以上 → 二进三回测 → 可转债名单、连板情绪周期 → 新闻事件归题材 → 新闻日历 → 清理 R2 旧备份。
 - 主要脚本分工见 `NPM_COMMANDS.md`（每个 npm 命令一节）；选股方法 `STOCK_PICK_METHOD.md`；卖点规则 `REVIEW_PNL_RULES.md`；量堆指标 `VOLUME_PILE_INDICATOR_PLAN.md`；模式说明 `MODE.md`；R2 配置 `R2_SETUP.md`。
