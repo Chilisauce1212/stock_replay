@@ -1049,7 +1049,7 @@
     'kline-volume-pile-settings:v1',
   ];
   const VOLUME_PILE_DEFAULTS = {
-    enabled: false,
+    enabled: true, // 2026-12-01 用户要求量堆标注默认勾选
     showGlobalBaseline: true,
     ...window.VolumePile.DEFAULT_SETTINGS,
   };
@@ -1176,7 +1176,8 @@
     }
     volumePileSettings = { ...VOLUME_PILE_DEFAULTS };
     if (saved && typeof saved === 'object') {
-      volumePileSettings.enabled = saved.enabled === true;
+      // 12-01 起默认勾选：之前存下的 enabled 是旧默认（关）一起存的，不认；12-01 之后存的（带 enabledSince1201）才按用户选的来
+      if (saved.enabledSince1201 === true) volumePileSettings.enabled = saved.enabled === true;
       for (const field of VOLUME_PILE_FIELDS) {
         const input = document.getElementById(field.id);
         const value = Number(saved[field.key]);
@@ -1230,6 +1231,7 @@
 
   function updateVolumePileSettings() {
     volumePileSettings.enabled = document.getElementById('volumePileEnabled').checked;
+    volumePileSettings.enabledSince1201 = true;
     volumePileSettings.showGlobalBaseline = document.getElementById('volumeBaselineVisible').checked;
     for (const field of VOLUME_PILE_FIELDS) {
       const value = Number(document.getElementById(field.id).value);
