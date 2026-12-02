@@ -7,7 +7,7 @@
 // 要退回软路由自己盯盘，把 cron 的 run-watch-sync.sh 换回 run-watch.sh。
 //
 // 盘中盯自选（2026-11-19）：在软路由上交易日 9:14 启动，15:01 自己退出（cron 见 deploy/router-setup.sh）。
-//   - 名单：同花顺自选（t.10jqka.com.cn 的 getSelfStockWithMarket，登录 cookie 在 reports/ths-state.json），每分钟刷新（用户盘中会改自选），只留 A 股
+//   - 名单：同花顺自选（2026-12-02 起读 ugc.10jqka.com.cn 的 selfstock 接口，旧的 getSelfStockWithMarket 并进来；登录 cookie 在 reports/ths-state.json），每分钟刷新（用户盘中会改自选），只留 A 股
 //   - 行情：新浪 hq.sinajs.cn，一次请求查完整个名单，每 3 秒一次（免费行情本身就是 3 秒一跳）
 //   - 提醒（Bark，分组「盯盘」），每只股票都发：
 //       冲高：涨幅 ≥ --rise（默认 6%），一天一次；回落到 --rise - 2 以下后再冲上去会再提醒
@@ -34,7 +34,12 @@ for (let index = 2; require.main === module && index < process.argv.length; inde
 }
 
 const STATE_FILE = process.env.THS_STATE_FILE || path.join(__dirname, 'reports', 'ths-state.json');
-const SELF_STOCK_URL = 'https://t.10jqka.com.cn/newcircle/group/getSelfStockWithMarket/';
+// 自选名单的来源（2026-12-02 改）：手机 App 加的自选存在新接口（ugc…/selfstock，问财「我的自选股」读的也是它），
+// 旧的网页接口（getSelfStockWithMarket）读不到：12-02 西昌电力头天晚上在手机上加了，旧接口返回空，一上午没盯。
+// 现在以新接口为准，旧接口里有的也并进来。两个接口用同一份登录 cookie（新接口要 user、userid、ticket）。
+const SELF_STOCK_URL = 'https://ugc.10jqka.com.cn/optdata/selfstock/open/api/v1/query?from=sjcg_gphone';
+const LEGACY_SELF_STOCK_URL = 'https://t.10jqka.com.cn/newcircle/group/getSelfStockWithMarket/';
+const A_SHARE_MARKETS = new Set(['17', '33']); // 新接口的市场代码：沪市 A 股、深市 A 股
 const NOT_A_SHARE_MARKETS = new Set(['16', '32', '48']); // 沪深指数、同花顺板块
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const beijing = () => new Date(Date.now() + 8 * 3600e3);
@@ -90,7 +95,32 @@ async function fetchWatchlist() {
   const { header, expiry } = readCookies();
   const daysLeft = (expiry - Date.now()) / 86400e3;
   if (daysLeft < 2) await warnOnce('expiry', '同花顺登录快过期', `还剩 ${Math.max(0, daysLeft).toFixed(1)} 天，到期后盯盘拿不到自选，记得重新导出登录状态`);
-  const response = await fetch(SELF_STOCK_URL, {
+  // 主要来源：新接口。它读不到就抛错（调用方按上次的名单继续盯）
+  const response = await fetch(SELF_STOCK_URL, { headers: { Cookie: header }, signal: AbortSignal.timeout(10_000) });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const symbols = parseSelfStock(JSON.parse(text));
+  // 旧接口里有的也算上（电脑网页端加的自选可能只在那边）；它读不到不影响结果
+  try {
+    for (const symbol of await fetchLegacyWatchlist(header)) if (!symbols.includes(symbol)) symbols.push(symbol);
+  } catch { /* 旧接口出错时只用新接口的名单 */ }
+  return symbols;
+}
+
+// 新接口的返回：data.selfstock = "代码|代码|…,市场|市场|…"，两段一一对应。市场 17 = 沪市 A 股，33 = 深市 A 股；
+// 其余是指数、板块、期货、外盘（16、32、48、176、217、UCXF 等），不盯。
+function parseSelfStock(data) {
+  if (data.status_code !== 0 || typeof data.data?.selfstock !== 'string') throw new Error(`status_code ${data.status_code} ${data.status_msg || ''}`.trim());
+  const [codes = '', markets = ''] = data.data.selfstock.split(',');
+  const marketList = markets.split('|');
+  return codes.split('|')
+    .map((code, index) => ({ code, market: marketList[index] }))
+    .filter(item => /^\d{6}$/.test(item.code) && A_SHARE_MARKETS.has(item.market) && exchangeOf(item.code))
+    .map(item => `${exchangeOf(item.code)}${item.code}`);
+}
+
+async function fetchLegacyWatchlist(header) {
+  const response = await fetch(LEGACY_SELF_STOCK_URL, {
     headers: { Cookie: header, Referer: 'https://t.10jqka.com.cn/newcircle/user/userPersonal/?from=finance&tab=zx' },
     signal: AbortSignal.timeout(10_000),
   });
@@ -264,4 +294,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { limitUpPrice, fetchQuotes, fetchWatchlist, check, notify, options };
+module.exports = { limitUpPrice, fetchQuotes, fetchWatchlist, parseSelfStock, check, notify, options };
