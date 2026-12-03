@@ -204,6 +204,8 @@
     details.stock > summary::-webkit-details-marker { display: none; }
     .name { color: #eaecef; font-weight: 600; }
     .time { color: var(--muted); font-variant-numeric: tabular-nums; }
+    mark.hit { background: rgba(240, 185, 11, 0.38); color: inherit; border-radius: 2px; padding: 0 1px; }
+    .search-hit { flex-basis: 100%; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .reason { color: var(--muted); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 160px; }
     .tag { font-size: 12px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
     .tag.strong { border-color: var(--strong); color: #ff8f93; }
@@ -738,7 +740,8 @@
       hint.dataset.signature = signature;
       const more = candidates.length > THEME_CANDIDATE_LIMIT ? ` 还有 ${candidates.length - THEME_CANDIDATE_LIMIT} 个，再多打几个字` : '';
       hint.innerHTML = `包含「${escapeHtml(keyword.trim())}」的 ${candidates.length} 个：` + candidates.slice(0, THEME_CANDIDATE_LIMIT).map(item =>
-        `<button class="chip" data-pick="${escapeAttr(item.name)}" data-kind="${item.kind}" title="${escapeAttr(item.kind === 'tag' ? `今天的题材标签，${item.note}` : `事件题材，${item.note}，看全部历史`)}">${escapeHtml(item.name)}<small>（${escapeHtml(item.note)}）</small></button>`).join('') + more;
+        `<button class="chip" data-pick="${escapeAttr(item.name)}" data-kind="${item.kind}" title="${escapeAttr(item.kind === 'tag' ? `今天的题材标签，${item.note}` : `事件题材，${item.note}，看全部历史`)}"><span>${escapeHtml(item.name)}</span><small>（${escapeHtml(item.note)}）</small></button>`).join('') + more;
+      for (const chip of hint.querySelectorAll('button[data-pick]')) markKeyword(chip.querySelector('span'), keyword);
     }
 
     async function pickTheme(name, kind) {
@@ -848,6 +851,68 @@
       el('list').innerHTML = ordered.map(([name, list]) => `<div class="group">${escapeHtml(name)} <small>${list.length} 只</small></div>${list.map(stock => stockRow(stock, day.d)).join('')}`).join('')
         || '<div class="hint">没有符合条件的票</div>';
       el('expandAll').textContent = '全部展开';
+      markListSearch(day);
+    }
+
+    // 把 root 里文字中的关键词包成 <mark class="hit">（不分大小写），只动文字节点
+    function markKeyword(root, keyword) {
+      const query = (keyword || '').trim().toLowerCase();
+      if (!query || !root) return;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.parentElement.closest('mark.hit') && node.nodeValue.toLowerCase().includes(query)) nodes.push(node);
+      }
+      for (const node of nodes) {
+        const text = node.nodeValue;
+        const lower = text.toLowerCase();
+        const fragment = document.createDocumentFragment();
+        let from = 0;
+        for (let at = lower.indexOf(query); at >= 0; at = lower.indexOf(query, from)) {
+          fragment.append(text.slice(from, at));
+          const mark = document.createElement('mark');
+          mark.className = 'hit';
+          mark.textContent = text.slice(at, at + query.length);
+          fragment.append(mark);
+          from = at + query.length;
+        }
+        fragment.append(text.slice(from));
+        node.replaceWith(fragment);
+      }
+    }
+
+    // 列表搜索：标出每行里的关键词；关键词只出现在没显示出来的地方（新闻标题、新闻类别、首板原因、另一种题材）时，
+    // 在这一行下面补一句说明是在哪里搜到的
+    function markListSearch(day) {
+      const keyword = el('search').value.trim();
+      const query = keyword.toLowerCase();
+      if (!query) return;
+      for (const details of el('list').querySelectorAll('details.stock')) {
+        const summary = details.querySelector('summary');
+        if (!summary.textContent.toLowerCase().includes(query)) {
+          const stock = day.stocks.find(item => item.c === details.dataset.code);
+          const news = newsOf(stock, day.d) || [];
+          const titled = news.find(item => (item.t || '').toLowerCase().includes(query));
+          const kinded = news.find(item => kindsOf(item).some(kind => kind.toLowerCase().includes(query)));
+          const where = [
+            ['首板原因', stock.fr],
+            ['题材', (stock.et || []).join('、')],
+            ['概念', (stock.ths || []).join('、')],
+            ['佐证', (stock.ev || []).join('、')],
+            ['新闻', titled?.t],
+            [kinded ? `新闻类别「${kindsOf(kinded).find(kind => kind.toLowerCase().includes(query))}」` : '', kinded ? `${kindsOf(kinded).join('、')}：${kinded.t}` : ''],
+          ].find(([, text]) => (text || '').toLowerCase().includes(query));
+          if (where) {
+            const line = document.createElement('span');
+            line.className = 'search-hit';
+            line.textContent = `${where[0]}：${where[1]}`;
+            summary.append(line);
+          }
+        }
+        markKeyword(summary, keyword);
+        if (details.open) markKeyword(details.querySelector('.body'), keyword);
+      }
     }
 
     const kindTag = (name, color, plain = false) => `<span class="kind${plain ? ' plain' : ''}" style="--k:${color}">${escapeHtml(name)}</span>`;
@@ -1030,7 +1095,10 @@
       renderThemePanel();
     });
     el('list').addEventListener('toggle', event => {
-      if (event.target.matches('details.stock') && event.target.open) renderBody(event.target);
+      if (event.target.matches('details.stock') && event.target.open) {
+        const details = event.target;
+        Promise.resolve(renderBody(details)).then(() => markKeyword(details.querySelector('.body'), el('search').value));
+      }
     }, true);
     for (const id of ['onlyImportant', 'hideNoNews', 'byTheme']) el(id).addEventListener('change', renderList);
     el('showFours').addEventListener('change', () => renderThemePanel());
