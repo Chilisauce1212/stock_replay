@@ -264,7 +264,7 @@
     </header>
     <div id="dayHead"></div>
     <div id="themeSearchBar">
-      <input id="themeSearch" type="search" list="themeNames" placeholder="搜索题材，看全部历史" aria-label="搜索题材" autocomplete="off">
+      <input id="themeSearch" type="search" list="themeNames" placeholder="搜题材关键词，如 算力" aria-label="搜索题材" autocomplete="off">
       <datalist id="themeNames"></datalist>
       <span id="themeSearchHint"></span>
     </div>
@@ -278,7 +278,7 @@
       <label title="题材走势只画到页面当前日期，看不到之后的走势（复盘时避免看到未来）"><input id="trendToToday" type="checkbox">走势只到当天</label>
       <label title="题材走势图下面固定画出全市场走到四连板及以上的票（不分题材）：从首板到最后一板的跨度、名称和最高板；属于当前题材的标红（按新闻事件归的题材才有这张图）"><input id="showFours" type="checkbox">四连板跨度</label>
       <label title="按涨停原因概念时有效：题材标签只显示当天至少有一只票用自己的新闻佐证了这个涨停原因的；题材走势里只数和只列有佐证的票。没跑过佐证判断的日期不受影响"><input id="onlyEvidenced" type="checkbox">只看有佐证</label>
-      <input id="search" type="search" placeholder="搜索名称 / 代码 / 原因" aria-label="搜索">
+      <input id="search" type="search" placeholder="搜名称 / 代码 / 原因 / 题材 / 新闻" aria-label="搜索">
       <button class="btn" id="expandAll">全部展开</button>
       <span id="count"></span>
     </div>
@@ -368,6 +368,19 @@
       el('calendar').innerHTML = cells.join('');
     }
 
+    // 列表搜索框能搜到的字（2026-12-03 用户要求：页面上这只票显示出来的词都能搜）：名称、代码、涨停原因、
+    // 事件题材和概念、佐证的题材、几板、强类/仅弱类等判断、新闻标题和新闻类别
+    function stockSearchText(stock, day) {
+      const verdict = stock.v === '无' ? (stock.nc === 0 ? '无新闻' : '无重要') : stock.v === null ? '未判断' : stock.v;
+      const news = newsOf(stock, day.d) || [];
+      return [
+        stock.n, stock.c, stock.r, stock.fr, verdict, `${stock.s}板`, stock.s > 1 ? '连板' : '首板',
+        ...(stock.et || []), ...(stock.ths || []), ...(stock.ev || []),
+        eventMode(day) && !stock.et?.length ? '无事件' : '',
+        ...news.flatMap(item => [item.t, ...kindsOf(item)]),
+      ].filter(Boolean).join(' | ').toLowerCase();
+    }
+
     function filteredStocks(day) {
       const query = el('search').value.trim().toLowerCase();
       return day.stocks.filter(stock => {
@@ -376,7 +389,7 @@
         if (activeTheme && !themesOfStock(stock, day).includes(activeTheme)) return false;
         // 按类别筛选只看已存的新闻（跑过新闻判断的票），没跑过的不知道有什么新闻，不显示
         if (activeKind && !(newsOf(stock, day.d) || []).some(item => kindsOf(item).includes(activeKind))) return false;
-        if (query && ![stock.n, stock.c, stock.r, stock.fr].some(text => (text || '').toLowerCase().includes(query))) return false;
+        if (query && !stockSearchText(stock, day).includes(query)) return false;
         return true;
       });
     }
@@ -681,27 +694,96 @@
         first: index.days[series[0][0]],
         last: index.days[series.at(-1)[0]],
       })).sort((left, right) => right.total - left.total);
-      el('themeNames').innerHTML = items.map(item => `<option value="${escapeAttr(item.name)}" label="${item.days} 天，最高 ${item.top} 板，${item.first.slice(5)}～${item.last.slice(5)}"></option>`).join('');
+      // 今天的题材标签（概念模式下是涨停原因的概念）不在事件题材里的，也放进下拉
+      const day = selectedDate ? dayOf(selectedDate) : null;
+      const extra = day ? dayTags(day).filter(tag => !index.themes[tag.n]) : [];
+      el('themeNames').innerHTML = extra.map(tag => `<option value="${escapeAttr(tag.n)}" label="今天 ${tag.c} 家"></option>`).join('')
+        + items.map(item => `<option value="${escapeAttr(item.name)}" label="${item.days} 天，最高 ${item.top} 板，${item.first.slice(5)}～${item.last.slice(5)}"></option>`).join('');
     }
 
-    async function pickSearchedTheme() {
-      const name = el('themeSearch').value.trim();
-      if (!name) return;
+    // 搜索框可以直接打关键词（2026-12-03 用户要求）：搜索框下面今天的题材标签（含收起的只有 1 家的）和全部历史的事件题材
+    // 都能搜，按包含关键词匹配，不用和名字完全一样。kind：tag＝今天的标签（和点下面的标签一样），event＝事件题材（看全部历史）
+    const dayTags = day => (eventMode(day) ? day.ets : day.themes) || [];
+    async function themeCandidates(keyword) {
+      const query = keyword.trim().toLowerCase();
+      if (!query) return [];
       const index = await loadThemeIndex();
-      if (!index.themes[name]) {
-        el('themeSearchHint').textContent = `没有叫「${name}」的事件题材，请从下拉里选`;
+      const found = new Map();
+      for (const tag of dayTags(dayOf(selectedDate))) {
+        if (tag.n.toLowerCase().includes(query)) found.set(tag.n, { name: tag.n, kind: 'tag', count: tag.c, note: `今天 ${tag.c} 家` });
+      }
+      for (const [name, series] of Object.entries(index.themes)) {
+        if (found.has(name) || !name.toLowerCase().includes(query)) continue;
+        const total = series.reduce((sum, item) => sum + item[1], 0);
+        found.set(name, { name, kind: 'event', count: total, note: `${series.length} 天，${index.days[series[0][0]].slice(2)}～${index.days[series.at(-1)[0]].slice(2)}` });
+      }
+      // 名字和关键词完全一样的排最前，然后今天的标签，再按家数
+      const rank = item => (item.name.toLowerCase() === query ? 0 : item.kind === 'tag' ? 1 : 2);
+      return [...found.values()].sort((left, right) => rank(left) - rank(right) || right.count - left.count);
+    }
+
+    const THEME_CANDIDATE_LIMIT = 40;
+    function showThemeCandidates(keyword, candidates) {
+      const hint = el('themeSearchHint');
+      if (!keyword.trim()) {
+        hint.textContent = '';
         return;
       }
+      if (!candidates.length) {
+        hint.textContent = `没有包含「${keyword.trim()}」的题材`;
+        return;
+      }
+      const signature = `${keyword.trim()}|${candidates.map(item => item.name + item.kind).join(',')}`;
+      if (hint.dataset.signature === signature && hint.childElementCount) return; // 内容没变不重画
+      hint.dataset.signature = signature;
+      const more = candidates.length > THEME_CANDIDATE_LIMIT ? ` 还有 ${candidates.length - THEME_CANDIDATE_LIMIT} 个，再多打几个字` : '';
+      hint.innerHTML = `包含「${escapeHtml(keyword.trim())}」的 ${candidates.length} 个：` + candidates.slice(0, THEME_CANDIDATE_LIMIT).map(item =>
+        `<button class="chip" data-pick="${escapeAttr(item.name)}" data-kind="${item.kind}" title="${escapeAttr(item.kind === 'tag' ? `今天的题材标签，${item.note}` : `事件题材，${item.note}，看全部历史`)}">${escapeHtml(item.name)}<small>（${escapeHtml(item.note)}）</small></button>`).join('') + more;
+    }
+
+    async function pickTheme(name, kind) {
+      const day = dayOf(selectedDate);
+      const index = await loadThemeIndex();
+      const isTag = dayTags(day).some(tag => tag.n === name);
+      if (kind === 'tag' && isTag) {
+        // 和点下面的标签一样，页面模式不变
+        themeFromSearch = false;
+      } else if (index.themes[name]) {
+        // 事件题材：页面在概念模式时切回事件题材
+        if (el('conceptThemes').checked) el('conceptThemes').checked = false;
+        themeFromSearch = true;
+      } else {
+        return false;
+      }
+      el('themeSearch').value = name;
       el('themeSearchHint').textContent = '';
-      // 搜到的是事件题材：页面在概念模式时切回事件题材
-      if (el('conceptThemes').checked) el('conceptThemes').checked = false;
-      themeFromSearch = true;
       activeTheme = name;
       panelDate = '';
       renderHead(dayOf(selectedDate));
       renderList();
       await renderThemePanel();
       el('themePanel').scrollIntoView({ block: 'nearest' });
+      return true;
+    }
+
+    // 回车或从下拉里选：名字完全一样、或只匹配到一个时直接打开；匹配到多个时列出来让用户点
+    async function pickSearchedTheme() {
+      const keyword = el('themeSearch').value;
+      if (!keyword.trim()) return;
+      const candidates = await themeCandidates(keyword);
+      const exact = candidates.find(item => item.name.toLowerCase() === keyword.trim().toLowerCase());
+      const chosen = exact || (candidates.length === 1 ? candidates[0] : null);
+      if (chosen && await pickTheme(chosen.name, chosen.kind)) return;
+      showThemeCandidates(keyword, candidates);
+    }
+
+    // 边打字边列出匹配的题材
+    let themeSearchToken = 0;
+    async function previewSearchedTheme() {
+      const token = ++themeSearchToken;
+      const keyword = el('themeSearch').value;
+      const candidates = await themeCandidates(keyword);
+      if (token === themeSearchToken) showThemeCandidates(keyword, candidates);
     }
 
     // 有佐证判断的票：选了题材时标「佐证/跟风」，没选时列出有佐证的题材
@@ -847,6 +929,7 @@
       renderHead(dayOf(date));
       renderList();
       renderThemePanel();
+      fillThemeSearch(); // 下拉里今天的标签跟着日期换
       try { history.replaceState(null, '', `#${date}`); } catch { /* 预览环境可能不允许 */ }
     }
 
@@ -914,6 +997,13 @@
       renderThemePanel();
     });
     el('themeSearch').addEventListener('change', pickSearchedTheme);
+    el('themeSearch').addEventListener('input', previewSearchedTheme);
+    // 点候选时不让搜索框失焦：失焦会触发 change 重画候选，点击就落空了
+    el('themeSearchHint').addEventListener('mousedown', event => event.preventDefault());
+    el('themeSearchHint').addEventListener('click', event => {
+      const chip = event.target.closest('button[data-pick]');
+      if (chip) pickTheme(chip.dataset.pick, chip.dataset.kind);
+    });
     el('themeSearch').addEventListener('keydown', event => {
       if (event.key === 'Enter') pickSearchedTheme();
     });
@@ -950,6 +1040,7 @@
       renderThemePanel();
     });
     el('conceptThemes').addEventListener('change', () => {
+      fillThemeSearch();
       activeTheme = '';
       panelDate = '';
       themeFromSearch = false;
