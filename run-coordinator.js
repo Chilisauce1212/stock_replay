@@ -192,14 +192,14 @@ function appendHistory(entry) {
 
 const shanghaiClock = time => new Date(time + 8 * 3600e3).toISOString().slice(11, 16);
 
-// 从每日更新的输出里摘要：各步 ✓/✗、今日首板只数、大模型费用、!!! 警告
+// 从每日更新的输出里摘要：各步 ✓/✗、今日候选只数、大模型费用、!!! 警告
 function summarize(output) {
-  // 只认「每日更新完成」下面的步骤清单；后面「分步用时」树里的 ✗ 只表示那次尝试没成功（比如今日首板的自由流通市值，后面一进二会补），不算失败
+  // 只认「每日更新完成」下面的步骤清单；后面「分步用时」树里的 ✗ 只表示那次尝试没成功（比如今日候选的自由流通市值，后面一进二会补），不算失败
   const tail = output.slice(output.lastIndexOf('========== 每日更新完成'));
   const list = tail.includes('每日更新完成') ? tail.split('========== 分步用时')[0] : '';
   const steps = list.split('\n').filter(line => /^\s+[✓✗]/.test(line)).map(line => line.trim());
   const failed = steps.filter(line => line.startsWith('✗')).map(line => line.slice(1).trim());
-  const firstBoards = output.match(/今日首板（[^）]*）：(\d+) 只/)?.[1];
+  const firstBoards = output.match(/今日候选（[^）]*）：(\d+) 只/)?.[1];
   let low = 0;
   let high = 0;
   for (const match of output.matchAll(/约 ([\d.]+) 元（空闲）\s*\/\s*([\d.]+) 元（高峰）/g)) {
@@ -207,8 +207,8 @@ function summarize(output) {
     high += Number(match[2]);
   }
   let lines = output.split('\n');
-  // 今日首板没补全的自由流通市值，后面一进二那步补齐了（free-float 输出「还剩 0 条没查」），这条警告就不推了
-  const freeFloatWarn = lines.findIndex(line => line.includes('!!! 今日首板自由流通市值没补全'));
+  // 今日候选没补全的自由流通市值，后面一进二那步补齐了（free-float 输出「还剩 0 条没查」），这条警告就不推了
+  const freeFloatWarn = lines.findIndex(line => line.includes('!!! 今日候选自由流通市值没补全'));
   if (freeFloatWarn >= 0 && lines.slice(freeFloatWarn + 1).some(line => line.includes('还剩 0 条没查'))) lines = lines.filter((_, index) => index !== freeFloatWarn);
   const warnings = [...new Set(lines.filter(line => line.includes('!!!') && !line.includes('往上翻看')).map(line => line.replace(/^.*?!!!\s*/, '').slice(0, 80)))];
   return { steps, failed, firstBoards, cost: high ? `${low.toFixed(2)}–${high.toFixed(2)} 元` : '0 元', warnings };
@@ -312,7 +312,7 @@ async function main() {
   log(`${options.host}（${options.role === 'primary' ? '主' : '备'}）检查 ${tradeDate}`);
   const claimed = await claim(key, tradeDate);
   if (!claimed) return 0;
-  // 「开始跑」等拿到今日首板只数再推（一般开跑后十几秒），带上预估跑完的时间；10 分钟还没拿到就照常推「开始跑」。
+  // 「开始跑」等拿到今日候选只数再推（一般开跑后十几秒），带上预估跑完的时间；10 分钟还没拿到就照常推「开始跑」。
   // 备机接手时已推过「阿里云接手」，这里同样推一次只数和预估
   let startNotice = Promise.resolve();
   let announced = false;
@@ -321,11 +321,11 @@ async function main() {
     announced = true;
     clearTimeout(announceTimer);
     if (!firstBoards) {
-      startNotice = notify(`${hostName(options.host)}开始跑`, { neutral: true, detail: '10 分钟还没拿到今日首板只数' });
+      startNotice = notify(`${hostName(options.host)}开始跑`, { neutral: true, detail: '10 分钟还没拿到今日候选只数' });
       return;
     }
     const minutes = estimateMinutes(firstBoards);
-    log(`今日首板 ${firstBoards} 只，预估 ${minutes} 分钟`);
+    log(`今日候选 ${firstBoards} 只，预估 ${minutes} 分钟`);
     startNotice = notify(`${hostName(options.host)}开始跑，首板 ${firstBoards} 只，预计 ${shanghaiClock(started + minutes * 60e3)} 跑完`, { neutral: true, detail: `约 ${minutes} 分钟` });
   };
   const announceTimer = setTimeout(() => announce(0), 10 * 60e3);
@@ -365,7 +365,7 @@ async function main() {
         target.write(chunk);
         if (output.length < 8 * 1048576) output += chunk.toString();
         if (!announced) {
-          const match = output.match(/今日首板（[^）]*）：(\d+) 只/);
+          const match = output.match(/今日候选（[^）]*）：(\d+) 只/);
           if (match) announce(Number(match[1]));
         }
       });
@@ -396,7 +396,7 @@ async function main() {
   const summary = summarize(output);
   const minutes = Math.round((Date.now() - started) / 60e3);
   if (!options.testCommand) appendHistory({ date: tradeDate, host: options.host, role: options.role, firstBoards: Number(summary.firstBoards) || 0, minutes, exitCode, finishedAt: now() });
-  const detail = [summary.firstBoards && `今日首板 ${summary.firstBoards} 只`, `大模型约 ${summary.cost}`, summary.failed.length && `失败：${summary.failed.join('、')}`, ...summary.warnings.slice(0, 4).map(line => `!!! ${line}`)].filter(Boolean).join('；');
+  const detail = [summary.firstBoards && `今日候选 ${summary.firstBoards} 只`, `大模型约 ${summary.cost}`, summary.failed.length && `失败：${summary.failed.join('、')}`, ...summary.warnings.slice(0, 4).map(line => `!!! ${line}`)].filter(Boolean).join('；');
   if (exitCode === 0 && !summary.failed.length) {
     await notify(`${hostName(options.host)}跑完，用时 ${minutes} 分钟`, { ok: true, detail });
   } else {

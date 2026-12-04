@@ -283,7 +283,7 @@ function backupStamp(date = new Date()) {
 }
 
 // 写 JSON 到 R2。原对象存在时先备份；原对象和新值都是数组、且新数组更短时拒绝写入（防止拿不完整的本地文件覆盖），
-// 确实要删记录时传 allowShrink（如每天整体替换的今日首板）。
+// 确实要删记录时传 allowShrink（如每天整体替换的今日候选）。
 // 2026-11-23 起：内容和 R2 上完全一样就不写（不备份、不上传）；数组条数写进对象元数据 count，检查「变短」只要 HEAD，
 // 没有 count 的旧对象才下载下来数（经缓存）。返回 true 表示写了
 async function writeJson(key, value, { allowShrink = false } = {}) {

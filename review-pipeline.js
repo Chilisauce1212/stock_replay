@@ -153,10 +153,10 @@ async function finishReviewFile(start, end, { yes = false } = {}) {
   return failures;
 }
 
-// 今日首板：新闻判断 → 写进今日首板文件。「更新到今天」就要有今天的新闻分析
+// 今日候选：新闻判断 → 写进今日候选文件。「更新到今天」就要有今天的新闻分析
 async function finishTodayFile({ yes = false } = {}) {
-  await timeStep('新闻判断', () => runNews('今日首板.json', { yes }));
-  runNode('review-judge.js', ['今日首板', ...(r2Client ? ['--upload'] : [])], { label: '写入判断结果' });
+  await timeStep('新闻判断', () => runNews('今日候选.json', { yes }));
+  runNode('review-judge.js', ['今日候选', ...(r2Client ? ['--upload'] : [])], { label: '写入判断结果' });
 }
 
 module.exports = { finishReviewFile, finishTodayFile, ensureServer };

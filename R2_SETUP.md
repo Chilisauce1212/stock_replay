@@ -23,7 +23,7 @@ R2 中的对象可以一次性恢复到本地：
 npm.cmd run download:r2
 ```
 
-该命令会下载 R2 中的全部对象，自动创建对象路径对应的本地文件夹和文件。例如 `daily-review/今日首板.json` 会恢复为本地的 `daily-review/今日首板.json`。
+该命令会下载 R2 中的全部对象，自动创建对象路径对应的本地文件夹和文件。例如 `daily-review/今日候选.json` 会恢复为本地的 `daily-review/今日候选.json`。
 
 如果此前误将回测 JSON 迁移到了 `daily-review/`，执行一次：
 
@@ -31,7 +31,7 @@ npm.cmd run download:r2
 npm.cmd run restore:r2-layout
 ```
 
-该命令会保留 `daily-review/今日首板.json`，并将其他对象恢复到 `test-cases/`。
+该命令会保留 `daily-review/今日候选.json`，并将其他对象恢复到 `test-cases/`。
 
 本地未配置这些 R2 变量时，程序继续使用本地文件，便于开发调试。
 

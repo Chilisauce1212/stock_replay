@@ -3,7 +3,7 @@ require('dotenv').config();
 const { CopyObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const { r2Client, R2_BUCKET } = require('./r2-storage');
 
-const keepInDailyReview = '今日首板.json';
+const keepInDailyReview = '今日候选.json';
 
 async function copyAndDelete(sourceKey, targetKey) {
   await r2Client.send(new CopyObjectCommand({

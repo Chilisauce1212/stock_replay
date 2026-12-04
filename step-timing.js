@@ -3,7 +3,7 @@
 // 每日更新的分步计时（2026-11-23 加：那天首板 102 只，平时 20 只左右，跑了一个多小时，日志里看不出慢在哪一步）。
 // daily-update.js 设好 STEP_TIMING_FILE（reports/timing/每日更新-YYYYMMDD.jsonl）和 STEP_TIMING_RUN（本次运行的开始时间）；
 // 子进程继承环境变量，往同一个文件追加，一行一条记录：{ run, path, start, ms, ok, items?, unit? }。
-// STEP_TIMING_PATH 是当前所在的步骤（如「今日首板 › 新闻判断」）：timeStep 执行期间设好，子进程的记录挂在它下面。
+// STEP_TIMING_PATH 是当前所在的步骤（如「今日候选 › 新闻判断」）：timeStep 执行期间设好，子进程的记录挂在它下面。
 // 步骤是一步一步跑的，不支持并行的 timeStep。没设 STEP_TIMING_FILE 时只打印、不记录（单独跑脚本时）。
 const fs = require('fs');
 const path = require('path');

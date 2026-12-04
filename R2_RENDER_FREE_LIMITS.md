@@ -112,7 +112,7 @@ https://stock-replay.onrender.com
 - [ ] R2 Bucket 是否仍使用 Standard storage。
 - [ ] `.env` 是否只保存在本机，没有被 Git 跟踪。
 - [ ] R2 Access Key 是否仍有效，权限是否只覆盖目标 Bucket。
-- [ ] `daily-review/今日首板.json` 是否能从 R2 正常读取和覆盖。
+- [ ] `daily-review/今日候选.json` 是否能从 R2 正常读取和覆盖。
 - [ ] 重要 R2 JSON 是否有额外备份。
 
 ## 相关命令

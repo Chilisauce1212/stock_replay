@@ -2,7 +2,7 @@
 'use strict';
 
 // 每日复盘全自动更新。从交易日 T(X) 15:00 到 T(X+1) 15:00 之前（含周末、节假日）运行，都更新到 T(X)：
-//   1. 今日首板（turnover_json.js --today，含连板股票、自由流通市值、新闻判断）
+//   1. 今日候选（turnover_json.js --today，含连板股票、自由流通市值、新闻判断）
 //   2. T(X) 所在年份的一进二回测：追加 → 每日复盘 / 连板股票同步 → 小于 30 元 → 盈亏 → 新闻判断 → 写入每日复盘
 //      （turnover_json.js 起始 结束，见 review-pipeline.js）；1 月份同时处理上一年的文件（12 月末的票要到 1 月才算得出盈亏）
 //   2b. 四连板及以上（extract-price-cases.js --recent-days 40 → pnl.js → review-judge.js → 上传，只重查最近 40 天的首板）
@@ -84,7 +84,7 @@ async function main() {
   console.log(`更新到交易日 ${date}，${r2Client ? '读写 R2（本地同步一份）' : '只用本地文件'}`);
 
   const results = [];
-  results.push(['今日首板', runTurnover('今日首板', ['--today', ...(options.yes ? ['--yes'] : [])])]);
+  results.push(['今日候选', runTurnover('今日候选', ['--today', ...(options.yes ? ['--yes'] : [])])]);
   const year = Number(date.slice(0, 4));
   const years = date.slice(5, 7) === '01' ? [year - 1, year] : [year];
   for (const item of years) {

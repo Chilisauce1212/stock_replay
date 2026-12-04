@@ -7,6 +7,7 @@ const { r2Client, readJson, writeJson } = require('./r2-storage');
 const { latestClosedTradeDay, updateLimitUpList } = require('./limit-up-list');
 const { finishReviewFile, finishTodayFile } = require('./review-pipeline');
 const { timeStep } = require('./step-timing');
+const { Worker, healthyHosts } = require('./tdx_tick');
 
 const DAILY_REVIEW_DIR = path.join(__dirname, 'daily-review');
 const TEST_CASE_DIR = path.join(__dirname, 'test-cases');
@@ -36,7 +37,7 @@ function today() {
 }
 
 async function loadJson(filename) {
-  const isDailyReview = path.basename(filename) === '今日首板.json';
+  const isDailyReview = path.basename(filename) === '今日候选.json';
   const prefix = isDailyReview ? 'daily-review' : 'test-cases';
   let data;
   if (r2Client) {
@@ -63,7 +64,7 @@ function saveLocalJson(records, filename) {
 
 async function saveJson(records, filename, { alsoLocal = false, allowShrink = false } = {}) {
   if (r2Client) {
-    const prefix = path.basename(filename) === '今日首板.json' ? 'daily-review' : 'test-cases';
+    const prefix = path.basename(filename) === '今日候选.json' ? 'daily-review' : 'test-cases';
     await writeJson(`${prefix}/${path.basename(filename)}`, records, { allowShrink });
     if (alsoLocal) saveLocalJson(records, filename);
     return;
@@ -163,8 +164,30 @@ async function run(startArgument, endArgument, { followUp = true, yes = false } 
   return followUp ? finishReviewFile(startText, endText, { yes }) : [];
 }
 
-// 今日首板：最近一个已收盘交易日 T(X) 收盘封死涨停、前一交易日没有封死涨停、主板、非 ST（和问财「涨停」同口径）。
-// 从 T(X) 15:00 到 T(X+1) 15:00 之前运行（含周末、节假日）都生成 T(X) 的首板；数据来自全市场涨停名单（同花顺涨停池）。
+// 一字板二板（2026-12-04 用户要求加进今日候选，给二进三用，口径和 erjinsan-cases.js 的二板一致）：
+// 当天全部成交（09:25 起、成交量 > 0）都在同一个价位，也就是收盘的涨停价。逐笔来自通达信。
+async function oneWordBoards(candidates, date) {
+  if (!candidates.length) return [];
+  const worker = new Worker(await healthyHosts(), 0, 0.05);
+  const kept = [];
+  try {
+    for (const item of candidates) {
+      const ticks = (await worker.run(item.code, Number(date.replaceAll('-', '')))).filter(tick => tick.vol > 0 && tick.time >= '09:25');
+      if (!ticks.length) throw new Error(`${item.name} ${date} 没有逐笔成交`);
+      const close = ticks.at(-1).price;
+      if (ticks.every(tick => Math.abs(tick.price - close) < 0.005)) kept.push(item);
+    }
+  } finally {
+    worker.close();
+  }
+  return kept;
+}
+
+// 今日候选（2026-12-04 由「今日首板」改名）：最近一个已收盘交易日 T(X) 的首板，加上一字板二板。都要主板、非 ST。
+//   首板：T(X) 收盘封死涨停、前一交易日没有封死涨停（和问财「涨停」同口径），boardCount = 1，给一进二用；
+//   一字板二板：T(X) 和前一交易日都封死、再前一交易日没封，且 T(X) 全天成交都在涨停价，boardCount = 2、firstBoardDate = 首板日，给二进三用。
+//   交易日按全市场涨停名单的日期算（个股中间停牌的不特殊处理）。
+// 从 T(X) 15:00 到 T(X+1) 15:00 之前运行（含周末、节假日）都生成 T(X) 的名单；数据来自全市场涨停名单（同花顺涨停池）。
 async function runTodayFirstBoard({ yes = false } = {}) {
   const { date } = await latestClosedTradeDay();
   const months = await timeStep('涨停名单', () => updateLimitUpList(date));
@@ -178,21 +201,37 @@ async function runTodayFirstBoard({ yes = false } = {}) {
   if (index < 1) throw new Error(`涨停名单里没有 ${date} 或它的前一交易日`);
   const previous = byDay.get(days[index - 1]);
   const dateString = date.replaceAll('-', '');
-  const records = [...byDay.get(date).values()]
-    .filter(item => /^(60|00)/.test(item.code) && !/ST/i.test(item.name) && !previous.has(item.code))
-    .sort((left, right) => left.code.localeCompare(right.code))
-    .map((item, position) => {
-      const marketCode = `${item.code}.${item.code.startsWith('6') ? 'SH' : 'SZ'}`;
-      return { id: `${position}-${dateString}-${marketCode}`, date, code: item.code, marketCode, stockName: item.name };
-    });
-  const filename = path.join(DAILY_REVIEW_DIR, '今日首板.json');
+  const mainBoard = [...byDay.get(date).values()]
+    .filter(item => /^(60|00)/.test(item.code) && !/ST/i.test(item.name))
+    .sort((left, right) => left.code.localeCompare(right.code));
+  const firstBoards = mainBoard.filter(item => !previous.has(item.code));
+  const beforePrevious = index >= 2 ? byDay.get(days[index - 2]) : null;
+  let secondBoards = [];
+  if (beforePrevious) {
+    const candidates = mainBoard.filter(item => previous.has(item.code) && !beforePrevious.has(item.code));
+    try {
+      secondBoards = await timeStep('一字板二板', () => oneWordBoards(candidates, date));
+      console.log(`二板 ${candidates.length} 只，其中一字板 ${secondBoards.length} 只${secondBoards.length ? `：${secondBoards.map(item => item.name).join('、')}` : ''}`);
+    } catch (error) {
+      // 首板名单照常写；二板这次不加，退出码 1 让人知道
+      console.error(`!!! 一字板二板没判断出来（${error.message}），今日候选这次只有首板。处理后重跑 npm run turnover -- --today`);
+      process.exitCode = 1;
+    }
+  }
+  const secondSet = new Set(secondBoards);
+  const records = [...firstBoards, ...secondBoards].map((item, position) => {
+    const marketCode = `${item.code}.${item.code.startsWith('6') ? 'SH' : 'SZ'}`;
+    const base = { id: `${position}-${dateString}-${marketCode}`, date, code: item.code, marketCode, stockName: item.name };
+    return secondSet.has(item) ? { ...base, boardCount: 2, firstBoardDate: days[index - 1] } : { ...base, boardCount: 1 };
+  });
+  const filename = path.join(DAILY_REVIEW_DIR, '今日候选.json');
   await saveJson(records, filename, { alsoLocal: true, allowShrink: true });
-  console.log(`>>> 今日首板（${date}）：${records.length} 只，已覆盖 ${r2Client ? 'R2 daily-review/今日首板.json 和本地' : '本地'} ${path.relative(__dirname, filename)}`);
-  // 页面的「连板股票」按日期读，今日首板这天也要有；失败不影响名单和后面的自由流通市值
+  console.log(`>>> 今日候选（${date}）：${records.length} 只（首板 ${firstBoards.length}，一字板二板 ${secondBoards.length}），已覆盖 ${r2Client ? 'R2 daily-review/今日候选.json 和本地' : '本地'} ${path.relative(__dirname, filename)}`);
+  // 页面的「连板股票」按日期读，今日候选这天也要有；失败不影响名单和后面的自由流通市值
   try {
     await timeStep('连板股票', () => syncChainStocks(records));
   } catch (error) {
-    console.error(`今日首板名单已写好，但连板股票没更新：${error.message}。处理后运行 npm run chain-stocks -- ${date}`);
+    console.error(`今日候选名单已写好，但连板股票没更新：${error.message}。处理后运行 npm run chain-stocks -- ${date}`);
     process.exitCode = 1;
   }
   // 上面整体覆盖了文件，接着补上自由流通市值（问财）；失败时名单已经写好，只报错，退出码为 1
@@ -201,12 +240,12 @@ async function runTodayFirstBoard({ yes = false } = {}) {
   } catch {
     // 只记警告、不算失败（2026-11-23 改）：收盘后不久问财常常还没有当天个别票的数据，后面一进二回测那步还会再查一次；
     // 以前这里退出码 1，软路由就被判失败，阿里云 22:30 整套重跑一遍。问财登录过期这种，换机器重跑也没用
-    console.error('!!! 今日首板自由流通市值没补全（原因见上），一进二回测那步会再查一次；还缺就运行 npm run free-float -- --today --upload');
+    console.error('!!! 今日候选自由流通市值没补全（原因见上），一进二回测那步会再查一次；还缺就运行 npm run free-float -- --today --upload');
   }
   try {
     await finishTodayFile({ yes });
   } catch (error) {
-    console.error(`今日首板名单已写好，但新闻判断失败：${error.message}。处理后重跑 npm run turnover -- --today`);
+    console.error(`今日候选名单已写好，但新闻判断失败：${error.message}。处理后重跑 npm run turnover -- --today`);
     process.exitCode = 1;
   }
 }
@@ -214,17 +253,17 @@ async function runTodayFirstBoard({ yes = false } = {}) {
 // 用法: node turnover_json.js 起始 结束 [--only-cases] [--yes]
 //   追加回测后接着跑小于 30 元、盈亏、新闻判断、写入每日复盘（见 review-pipeline.js）；--only-cases 只追加回测和同步
 //   --yes：新闻判断要调用大模型超过 100 只时不询问
-// 今日首板: node turnover_json.js --today
+// 今日候选: node turnover_json.js --today
 const flags = process.argv.slice(2).filter(argument => argument.startsWith('--'));
 const [start, end] = process.argv.slice(2).filter(argument => !argument.startsWith('--'));
 if (flags.includes('--today')) {
   runTodayFirstBoard({ yes: flags.includes('--yes') }).catch(error => {
-    console.error(`今日首板生成失败: ${error.message}`);
+    console.error(`今日候选生成失败: ${error.message}`);
     process.exitCode = 1;
   });
 } else if (!start || !end) {
   console.error('用法: node turnover_json.js YYYYMMDD YYYYMMDD [--only-cases] [--yes]');
-  console.error('今日首板: node turnover_json.js --today');
+  console.error('今日候选: node turnover_json.js --today');
   process.exitCode = 1;
 } else {
   run(start, end, { followUp: !flags.includes('--only-cases'), yes: flags.includes('--yes') })

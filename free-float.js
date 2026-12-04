@@ -2,14 +2,14 @@
 'use strict';
 
 // 获取每日复盘每条记录「首板当天」的自由流通市值（元），缓存到 reports/自由流通市值.json，
-// 并写进 daily-review/ 下今日首板和一进二回测文件每条记录的 freeFloatCap 字段，页面显示在成交额右边。
+// 并写进 daily-review/ 下今日候选和一进二回测文件每条记录的 freeFloatCap 字段，页面显示在成交额右边。
 // 通达信只有流通股本（含持股 5% 以上的大股东），没有自由流通股，所以用问财：
 // 按月分组，问句里列出当月要查的股票代码（每问最多 9 个），一次拿到区间内每天的自由流通市值。
 // 账号每天约 100 次查询限额，和涨停原因共用；从最近的日期往前查，已查过的跳过，每天跑一点就能慢慢补齐历史。
 //
 // 用法: npm run free-float -- [--max-queries 20] [--upload] [--today]
 //   --upload：同时更新 R2 的 daily-review/ 同名文件（读 R2 上的版本、只改 freeFloatCap 字段再写回）
-//   --today：只处理今日首板，不动历史积压；有票没拿到时退出码为 1（turnover_json.js --today 会调用）
+//   --today：只处理今日候选，不动历史积压；有票没拿到时退出码为 1（turnover_json.js --today 会调用）
 require('dotenv').config({ quiet: true });
 
 const fs = require('fs');
@@ -21,8 +21,8 @@ const REVIEW_DIR = path.join(ROOT, 'daily-review');
 const CACHE_FILE = path.join(ROOT, 'reports', '自由流通市值.json');
 const DEFAULT_MAX_QUERIES = 20;
 const RECENT_RETRY_DAYS = 7; // 这么多天内查不到的继续重查：收盘后当天的数据可能还没出来
-const TODAY_FILE = '今日首板.json';
-const REVIEW_FILE = /^(今日首板|四连板及以上|一进二回测_\d{8}_\d{8})\.json$/;
+const TODAY_FILE = '今日候选.json';
+const REVIEW_FILE = /^(今日候选|四连板及以上|一进二回测_\d{8}_\d{8})\.json$/;
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const keyOf = record => `${record.code}|${record.date}`;
 const readJson = (file, fallback) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : fallback);
@@ -187,7 +187,7 @@ async function main() {
   if (failure) throw failure;
   if (options.today) {
     const missing = records.filter(record => !Number.isFinite(cache[keyOf(record)]));
-    if (missing.length) throw new Error(`今日首板 ${missing.length}/${records.length} 只没拿到：${missing.slice(0, 10).map(record => record.stockName).join('、')}。收盘后不久问财可能还没有当天数据，稍后重跑`);
+    if (missing.length) throw new Error(`今日候选 ${missing.length}/${records.length} 只没拿到：${missing.slice(0, 10).map(record => record.stockName).join('、')}。收盘后不久问财可能还没有当天数据，稍后重跑`);
   }
 }
 
