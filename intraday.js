@@ -15,7 +15,7 @@ const { Worker, healthyHosts } = require('./tdx_tick');
 
 const CACHE_DIR = path.join(__dirname, 'reports', 'intraday-cache');
 const MEMORY_LIMIT = 200;
-const CACHE_VERSION = 3; // 2：每分钟加 open/high/low/highFirst；3：加 profile（各价位成交量）
+const CACHE_VERSION = 4; // 2：每分钟加 open/high/low/highFirst；3：加 profile（各价位成交量）；4：每分钟加 levels（这一分钟各价位成交量，分时回放用）
 const memory = new Map();
 
 let workerPromise = null;
@@ -69,7 +69,7 @@ function aggregate(ticks) {
     const time = minuteOf(tick.time);
     if (!time) continue;
     if (!current || current.time !== time) {
-      current = { time, open: tick.price, high: tick.price, low: tick.price, highFirst: false, price: tick.price, volume: 0, amount: 0, average: 0 };
+      current = { time, open: tick.price, high: tick.price, low: tick.price, highFirst: false, price: tick.price, volume: 0, amount: 0, average: 0, levels: [] };
       minutes.push(current);
     }
     if (!Number.isFinite(open)) open = tick.price;
@@ -89,7 +89,12 @@ function aggregate(ticks) {
     totalVolume += tick.vol;
     const cents = Math.round(tick.price * 100);
     if (!levels.has(cents)) levels.set(cents, [cents / 100, 0, 0, 0]);
-    levels.get(cents)[tick.buyorsell === 0 ? 1 : tick.buyorsell === 1 ? 2 : 3] += tick.vol;
+    const side = tick.buyorsell === 0 ? 1 : tick.buyorsell === 1 ? 2 : 3;
+    levels.get(cents)[side] += tick.vol;
+    // 这一分钟自己的各价位成交量，格式同 profile
+    let level = current.levels.find(item => item[0] === cents / 100);
+    if (!level) current.levels.push(level = [cents / 100, 0, 0, 0]);
+    level[side] += tick.vol;
     totalAmount += tick.price * tick.vol * 100;
     current.average = totalAmount / (totalVolume * 100);
   }
