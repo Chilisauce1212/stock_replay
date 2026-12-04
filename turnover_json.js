@@ -219,7 +219,8 @@ async function runTodayFirstBoard({ yes = false } = {}) {
     }
   }
   const secondSet = new Set(secondBoards);
-  const records = [...firstBoards, ...secondBoards].map((item, position) => {
+  // 一字板二板排在前面（2026-12-04 用户要求：复盘时先看二进三），后面是首板
+  const records = [...secondBoards, ...firstBoards].map((item, position) => {
     const marketCode = `${item.code}.${item.code.startsWith('6') ? 'SH' : 'SZ'}`;
     const base = { id: `${position}-${dateString}-${marketCode}`, date, code: item.code, marketCode, stockName: item.name };
     return secondSet.has(item) ? { ...base, boardCount: 2, firstBoardDate: days[index - 1] } : { ...base, boardCount: 1 };
