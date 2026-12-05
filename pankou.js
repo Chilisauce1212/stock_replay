@@ -15,7 +15,7 @@ const https = require('https');
 const http = require('http');
 
 const CACHE_DIR = path.join(__dirname, 'reports', 'pankou-cache');
-const CACHE_VERSION = 2; // 2：成交方向改正（沿用上一帧的 0x10，2 买 1 卖）
+const CACHE_VERSION = 3; // 2：成交方向改正（沿用上一帧的 0x10，2 买 1 卖）；3：保留价格为 0 的明细（集合竞价未匹配量）
 const MIN_INTERVAL_MS = 300;
 const WIDTHS = { 0x0d: 2, 0x0e: 2, 0x10: 1, 0x12: 2 };
 
@@ -74,6 +74,7 @@ function inflate(raw) {
 }
 
 // 报价簿 → 帧列表 [时间 HHMMSS, 最新价(厘), 这一帧的成交量(手), 方向 0 买 1 卖 2 中性, 盘口变化 [[价(厘), 0 买设 1 卖设 2 删买 3 删卖, 手]]]
+// 盘口变化里价格为 0 的是集合竞价未匹配量（见 parseBook 里的说明）
 function parseBook(raw) {
   const data = inflate(raw);
   const total = data.readUInt32LE(0);
@@ -103,7 +104,7 @@ function parseBook(raw) {
       const withQuantity = flag === 0 || flag === 1 || flag === 4 || flag === 5;
       const quantity = withQuantity ? data.readUInt32LE(p + 5) : 0;
       p += withQuantity ? 9 : 5;
-      if (level === 0) continue; // 集合竞价未匹配量，不是档位
+      // 价格为 0 的不是档位，是集合竞价的未匹配量（0 设未匹配买、1 设未匹配卖、2 / 3 清零），也是增量，页面要逐帧沿用
       deltas.push([level, flag === 4 ? 0 : flag === 5 ? 1 : flag, quantity]);
     }
     if (values[1]) price = values[1];
