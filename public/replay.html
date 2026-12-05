@@ -1129,6 +1129,7 @@
       <span id="intradayDay"></span>
       <label title="成交分布（volume profile）：这一天每个价位成交了多少，画在分时图右侧。红＝主动买，绿＝主动卖，灰＝中性（含集合竞价）；黄框是成交最多的价位。买卖方向是通达信逐笔自带的"><input id="intradayProfileEnabled" type="checkbox" checked onchange="toggleIntradayProfile()">成交分布</label>
       <span class="intraday-spacer"></span>
+      <button type="button" id="intradayReplayThis" title="从开盘重新回放正在看的这一天（已经揭晓的 K 线），不会揭晓新的 K 线；可以在回放中标记买卖点" onclick="startIntradayReplay(intradayView?.date)">回放这天</button>
       <button type="button" id="intradayReplayStart" title="分时回放：一分钟一分钟地放下一根还没揭晓的日 K 的分时走势，后面的走势不显示；可以在回放中标记卖点。放完或点「结束回放」后，这根日 K 才在主图上揭晓（相当于一次「快进」）" onclick="startIntradayReplay()">回放下一天</button>
       <button type="button" id="intradayPrev" title="前一根 K 线（←）" onclick="stepIntraday(-1)">◀ 前一天</button>
       <button type="button" id="intradayNext" title="后一根已揭晓的 K 线（→）" onclick="stepIntraday(1)">后一天 ▶</button>
@@ -5182,6 +5183,8 @@
     const replay = intradayReplay;
     document.getElementById('intradayReplayBar').hidden = !replay;
     document.getElementById('intradayReplayStart').disabled = Boolean(replay) || !canReplayNextDay();
+    // 回放这天：正在看的是已揭晓的 K 线、数据已加载，而且没在回放
+    document.getElementById('intradayReplayThis').disabled = Boolean(replay) || !intradayView?.data || intradayRevealedIndex(intradayView.date) < 0;
     if (!replay) return;
     const total = intradayView?.data?.ticks?.length || 0;
     const seek = document.getElementById('intradaySeek');
@@ -5220,9 +5223,11 @@
     saveProgressCheckpoint();
   }
 
-  async function startIntradayReplay() {
-    if (intradayReplay || !canReplayNextDay()) return;
-    const index = currentIndex;
+  // 不带日期：回放下一根还没揭晓的日 K（放完后揭晓）；带日期：回放那一天（只能是已揭晓的，放完不揭晓新的 K 线）
+  async function startIntradayReplay(revealedDate) {
+    if (intradayReplay) return;
+    const index = revealedDate ? intradayRevealedIndex(revealedDate) : currentIndex;
+    if (revealedDate ? index < 0 || !activeCase?.code : !canReplayNextDay()) return;
     const date = chartDate(fullData[index].date);
     const code = String(activeCase.code).slice(0, 6);
     const status = document.getElementById('intradayStatus');
@@ -5247,7 +5252,8 @@
       const data = await loadReplayData(code, date, index, status);
       if (requestId !== intradayRequestId || !intradayReplay) return;
       status.textContent = '';
-      resolveCaseForReplay();
+      // 回放已揭晓的日子不会看到后面的走势，不用把这只票记为已决定
+      if (index === currentIndex) resolveCaseForReplay();
       renderIntraday(date, data, index);
       updateIntradayReplayBar();
     } catch (error) {
@@ -5601,6 +5607,7 @@
       if (requestId !== intradayRequestId) return;
       status.textContent = '';
       renderIntraday(date, data);
+      updateIntradayReplayBar(); // 数据到了才能「回放这天」
     } catch (error) {
       if (requestId !== intradayRequestId) return;
       for (const series of Object.values(intradaySeries)) series.setData([]);
