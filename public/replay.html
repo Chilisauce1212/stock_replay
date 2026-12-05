@@ -1130,7 +1130,7 @@
       <strong id="intradayTitle"></strong>
       <span id="intradayDay"></span>
       <label title="成交分布（volume profile）：这一天每个价位成交了多少，画在分时图右侧。红＝主动买，绿＝主动卖，灰＝中性（含集合竞价）；黄框是成交最多的价位。买卖方向是通达信逐笔自带的"><input id="intradayProfileEnabled" type="checkbox" checked onchange="toggleIntradayProfile()">成交分布</label>
-      <label title="显示 9:15–9:25 开盘集合竞价：分时图画出匹配价的走势（半透明背景），回放从 9:15 开始，盘口显示匹配价和未匹配量；关掉后不画竞价，回放从 9:25 开盘那一笔开始"><input type="checkbox" id="intradayAuctionEnabled" onchange="toggleIntradayAuction()">竞价阶段</label>
+      <label title="显示 9:15–9:25 开盘集合竞价：分时图画出匹配价的走势（半透明背景），回放从 9:15 开始，盘口显示匹配价和未匹配量；关掉后不画竞价，回放从 9:30 开始（9:25 开盘那笔已放出）"><input type="checkbox" id="intradayAuctionEnabled" onchange="toggleIntradayAuction()">竞价阶段</label>
       <span class="intraday-spacer"></span>
       <button type="button" id="intradayReplayThis" title="从开盘重新回放正在看的这一天（已经揭晓的 K 线），不会揭晓新的 K 线；可以在回放中标记买卖点" onclick="startIntradayReplay(intradayView?.date)">回放这天</button>
       <button type="button" id="intradayReplayStart" title="分时回放：一分钟一分钟地放下一根还没揭晓的日 K 的分时走势，后面的走势不显示；可以在回放中标记卖点。放完或点「结束回放」后，这根日 K 才在主图上揭晓（相当于一次「快进」）" onclick="startIntradayReplay()">回放下一天</button>
@@ -4718,18 +4718,18 @@
   // 回放的盘口：从第一帧累积到 upto 帧的买卖档位（价格单位厘），以及集合竞价的未匹配买 / 卖量（手）
   const emptyIntradayBook = (frames = null) => ({ frames, upto: 0, bids: new Map(), asks: new Map(), unmatchedBid: 0, unmatchedAsk: 0 });
   let intradayBook = emptyIntradayBook();
-  // 集合竞价阶段（2026-12-06 用户要求）：开着时回放从 9:15 开始，关掉从 9:25 开盘开始；记在浏览器里
+  // 集合竞价阶段（2026-12-06 用户要求）：开着时回放从 9:15 开始，关掉从 9:30 开始；记在浏览器里
   const INTRADAY_AUCTION_STORAGE_KEY = 'kline-intraday-auction:v1';
   let intradayAuctionEnabled = true;
   try { intradayAuctionEnabled = localStorage.getItem(INTRADAY_AUCTION_STORAGE_KEY) !== 'off'; } catch { intradayAuctionEnabled = true; }
   { const box = document.getElementById('intradayAuctionEnabled'); if (box) box.checked = intradayAuctionEnabled; }
   const isAuctionTime = time => time < 92500 || (time >= 145700 && time < 150000);
 
-  // 关掉竞价阶段时回放从哪一帧开始：放出 9:25 开盘那一笔（第一笔有成交的帧）
+  // 关掉竞价阶段时回放从哪一帧开始：9:30 连续竞价开始（2026-12-06 用户定），9:25 开盘那笔和之前的帧都已放出
   function intradayOpenCursor(data) {
     if (intradayAuctionEnabled || !data?.frames) return 0;
-    const first = data.frames.findIndex(frame => frame[2] > 0);
-    return first >= 0 ? first + 1 : 0;
+    const first = data.frames.findIndex(frame => frame[0] >= 93000);
+    return first >= 0 ? first + 1 : 0; // 停在 9:30 的第一帧上
   }
 
   function toggleIntradayAuction() {
