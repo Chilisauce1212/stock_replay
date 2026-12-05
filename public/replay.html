@@ -485,7 +485,22 @@
     #intradayTicks .queue-orders b { color: #f0b90b; font-weight: 600; }
     #intradayTicks .trades { flex: 1; min-height: 0; overflow: hidden; }
     #intradayTicks .source { color: #5c6573; font-size: 11px; }
-    #intradayTicks .tick-row { display: grid; grid-template-columns: 4.6em 3.8em 1fr 1.2em; gap: 4px; white-space: nowrap; }
+    #intradayTicks .tick-row { display: grid; grid-template-columns: 4.6em 3.8em 1fr; gap: 4px; white-space: nowrap; }
+    #intradayTicks .tick-row .neutral { color: #e8eaed; }
+    #intradayTicks .book { cursor: pointer; }
+    #intradayTicks .book:hover { background: #171b21; }
+    #intradayBookPopup { position: absolute; z-index: 40; right: 12px; top: 60px; bottom: 12px; width: 260px; display: flex; flex-direction: column; background: #111419; border: 1px solid #526176; box-shadow: 0 8px 24px rgba(0,0,0,.55); padding: 8px; font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; color: #b0b8c4; }
+    #intradayBookPopup[hidden] { display: none; }
+    #intradayBookPopup .popup-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+    #intradayBookPopup .popup-head strong { color: #f0b90b; flex: 1; }
+    #intradayBookPopup .popup-body { flex: 1; min-height: 0; overflow-y: auto; }
+    #intradayBookPopup .book-row { display: grid; grid-template-columns: 3em 4.4em 1fr; gap: 4px; }
+    #intradayBookPopup .book-row span:nth-child(3) { text-align: right; }
+    #intradayBookPopup .book-row.bid1 { border-top: 1px solid #526176; margin-top: 2px; padding-top: 2px; }
+    #intradayBookPopup .book-side { color: #818998; }
+    #intradayBookPopup .up { color: #ff5c5c; }
+    #intradayBookPopup .down { color: #2ecc71; }
+    #intradayBookPopup .popup-sum { color: #818998; margin-top: 4px; border-top: 1px solid #2b2f36; padding-top: 4px; }
     #intradayTicks .tick-row span:nth-child(3) { text-align: right; }
     #intradayTicks .tick-head { color: #818998; border-bottom: 1px solid #2b2f36; margin-bottom: 2px; }
     #intradayTicks .up { color: #ff5c5c; }
@@ -493,7 +508,8 @@
     #intradayBuy { color: #ff5c5c; }
     @media (max-width: 700px) {
       #intradayTicks { width: 150px; font-size: 11px; line-height: 14px; }
-      #intradayTicks .tick-row { grid-template-columns: 3.4em 3.4em 1fr 1em; gap: 2px; }
+      #intradayTicks .tick-row { grid-template-columns: 3.4em 3.4em 1fr; gap: 2px; }
+      #intradayBookPopup { width: 200px; right: 6px; top: 6px; bottom: 6px; font-size: 11px; line-height: 15px; }
       #intradayTicks .book-row { grid-template-columns: 2em 3.4em 1fr; gap: 2px; }
       #intradayTicks .queue { font-size: 10px; line-height: 13px; }
     }
@@ -1107,7 +1123,7 @@
 </div>
 
 <div id="intradayOverlay" hidden onclick="closeIntraday(event)">
-  <div class="intraday-dialog" role="dialog" aria-label="分时图">
+  <div class="intraday-dialog" role="dialog" aria-label="分时图" style="position: relative;">
     <div class="intraday-head">
       <strong id="intradayTitle"></strong>
       <span id="intradayDay"></span>
@@ -1133,7 +1149,7 @@
       </select>
       <input type="range" id="intradaySeek" min="0" max="4800" value="0" title="拖动跳到某个时刻" oninput="seekIntradayReplay(Number(this.value))">
       <span id="intradayClock">--:--</span>
-      <button type="button" id="intradayUnit" title="右边盘口、委托队列、成交明细的数量单位：手数 / 金额（价格 × 手数 × 100，按当时成交价，不复权）" onclick="toggleIntradayUnit()">显示金额</button>
+      <button type="button" id="intradayUnit" title="右边盘口、成交明细的数量单位：手数 / 金额（价格 × 手数 × 100，按当时成交价，不复权）。委托队列一直是手数" onclick="toggleIntradayUnit()">显示金额</button>
       <button type="button" id="intradayBuy" title="按当前回放到的最新价记一笔买入（B）。每只票只记一次" onclick="buyIntradayReplay()">买入</button>
       <button type="button" id="intradaySell" title="按当前回放到的最新价记一笔卖出（S）。每只票只记一次；回放里买过的，要到买入的下一个交易日起才能卖（T+1）" onclick="sellIntradayReplay()">卖出</button>
       <button type="button" title="直接显示全天并在主图揭晓这根日 K" onclick="finishIntradayReplay()">结束回放</button>
@@ -1144,6 +1160,10 @@
     <div class="intraday-body">
       <div id="intradayChart"><canvas id="intradayProfile"></canvas><div id="intradayStatus"></div></div>
       <div id="intradayTicks" hidden></div>
+    </div>
+    <div id="intradayBookPopup" hidden>
+      <div class="popup-head"><strong>全部盘口</strong><span id="intradayBookClock"></span><button type="button" onclick="closeIntradayBookPopup()">关闭</button></div>
+      <div class="popup-body" id="intradayBookBody"></div>
     </div>
   </div>
 </div>
@@ -4717,6 +4737,7 @@
     document.getElementById('intradayOverlay').hidden = true;
     intradayRequestId++;
     cancelIntradayReplay();
+    closeIntradayBookPopup();
   }
 
   function stepIntraday(step) {
@@ -5011,23 +5032,84 @@
         const price = level ? level[0] / 1000 : null;
         return `<div class="book-row${extra}"><span class="book-side">${label}</span><span class="${price === null ? '' : priceClass(price)}">${price === null ? '--' : price.toFixed(2)}</span><span>${level ? intradayQuantity(level[1], price) : ''}</span></div>`;
       };
-      html += '<div class="book">';
+      html += '<div class="book" title="点开看全部盘口（最多各 20 档）" onclick="openIntradayBookPopup()">';
       for (let level = 4; level >= 0; level--) html += row(`卖${level + 1}`, askLevels[level]);
       for (let level = 0; level < 5; level++) html += row(`买${level + 1}`, bidLevels[level], level === 0 ? ' bid1' : '');
       html += '</div>';
       html += intradayQueueHtml(replay.cursor);
     }
-    html += `<div class="trades"><div class="tick-row tick-head"><span>时间</span><span>价格</span><span>${intradayShowAmount ? '金额' : '手'}</span><span></span></div>`;
+    html += `<div class="trades"><div class="tick-row tick-head"><span>时间</span><span>价格</span><span>${intradayShowAmount ? '金额' : '手'}</span></div>`;
     const rows = Math.max(6, Math.floor((panel.clientHeight - (frames ? 330 : 0)) / 17));
     let shown = 0;
     for (let position = replay.cursor - 1; position >= 0 && shown < rows; position--) {
       const [, price, volume, side] = ticks[position];
       if (!(volume > 0)) continue;
       shown++;
-      html += `<div class="tick-row"><span>${intradayView.tickClock[position]}</span><span class="${priceClass(price)}">${price.toFixed(2)}</span><span>${intradayQuantity(volume, price)}</span><span class="${side === 0 ? 'up' : side === 1 ? 'down' : ''}">${side === 0 ? '买' : side === 1 ? '卖' : '-'}</span></div>`;
+      // 数量的颜色：红＝主动买，绿＝主动卖，白＝中性（2026-12-05 用户要求，不再单列买 / 卖）
+      html += `<div class="tick-row"><span>${intradayView.tickClock[position]}</span><span class="${priceClass(price)}">${price.toFixed(2)}</span><span class="${side === 0 ? 'up' : side === 1 ? 'down' : 'neutral'}">${intradayQuantity(volume, price)}</span></div>`;
     }
     html += `</div><div class="source">${frames ? `盘口快照约 3 秒一帧；${intradayShowAmount ? '金额按当时价格算' : '数量单位是手'}` : '这天没有盘口数据，用的是通达信分笔（时间只到分钟）'}</div>`;
     panel.innerHTML = html;
+    drawIntradayBookPopup();
+  }
+
+  // ----- 全部盘口浮窗：点右边的五档打开，跟着回放实时更新 -----
+  function openIntradayBookPopup() {
+    if (!intradayReplay || !intradayView?.data?.frames) return;
+    const popup = document.getElementById('intradayBookPopup');
+    // 从控制条下面开始，不挡买入 / 卖出按钮
+    popup.style.top = `${document.getElementById('intradayInfo').offsetTop}px`;
+    popup.hidden = false;
+    drawIntradayBookPopup();
+    // 打开时滚到买一 / 卖一附近
+    const body = document.getElementById('intradayBookBody');
+    const bid1 = body.querySelector('.bid1');
+    if (bid1) body.scrollTop = Math.max(0, bid1.offsetTop - body.offsetTop - body.clientHeight / 2);
+  }
+
+  function closeIntradayBookPopup() {
+    document.getElementById('intradayBookPopup').hidden = true;
+  }
+
+  function drawIntradayBookPopup() {
+    const popup = document.getElementById('intradayBookPopup');
+    if (popup.hidden) return;
+    const frames = intradayView?.data?.frames;
+    if (!intradayReplay || !frames) {
+      popup.hidden = true;
+      return;
+    }
+    const { bids, asks } = intradayBookAt(frames, intradayReplay.cursor);
+    const previousClose = intradayView.previousClose;
+    const priceClass = price => (price > previousClose + 1e-9 ? 'up' : price < previousClose - 1e-9 ? 'down' : '');
+    const askLevels = [...asks].sort((left, right) => left[0] - right[0]);
+    const bidLevels = [...bids].sort((left, right) => right[0] - left[0]);
+    const row = (label, [level, quantity], extra = '') => {
+      const price = level / 1000;
+      return `<div class="book-row${extra}"><span class="book-side">${label}</span><span class="${priceClass(price)}">${price.toFixed(2)}</span><span>${intradayQuantity(quantity, price)}</span></div>`;
+    };
+    let html = '';
+    for (let level = askLevels.length - 1; level >= 0; level--) html += row(`卖${level + 1}`, askLevels[level]);
+    if (!askLevels.length) html += '<div class="book-row"><span class="book-side">卖盘</span><span>--</span><span></span></div>';
+    bidLevels.forEach((level, index) => { html += row(`买${index + 1}`, level, index === 0 ? ' bid1' : ''); });
+    if (!bidLevels.length) html += '<div class="book-row bid1"><span class="book-side">买盘</span><span>--</span><span></span></div>';
+    const total = levels => levels.reduce((sum, [level, quantity]) => sum + (intradayShowAmount ? quantity * level / 1000 * 100 : quantity), 0);
+    const format = value => (intradayShowAmount
+      ? (value >= 1e8 ? `${(value / 1e8).toFixed(2)}亿` : `${(value / 1e4).toFixed(0)}万`)
+      : `${value} 手`);
+    const body = document.getElementById('intradayBookBody');
+    const keepScroll = body.scrollTop;
+    body.innerHTML = html;
+    body.scrollTop = keepScroll;
+    const cursor = Math.min(intradayReplay.cursor, frames.length);
+    document.getElementById('intradayBookClock').textContent = cursor > 0 ? intradayView.tickClock[cursor - 1] : '';
+    let sum = popup.querySelector('.popup-sum');
+    if (!sum) {
+      sum = document.createElement('div');
+      sum.className = 'popup-sum';
+      popup.append(sum);
+    }
+    sum.textContent = `卖盘 ${askLevels.length} 档 ${format(total(askLevels))} · 买盘 ${bidLevels.length} 档 ${format(total(bidLevels))}`;
   }
 
   // 从第一帧累积到第 cursor 帧（不含）的盘口；往后走时接着累积，往回拖时从头重算
@@ -5080,14 +5162,13 @@
       if (!entry || entry === 'none') return '';
       const [, price, volume, orders] = entry;
       const listed = orders.reduce((sum, order) => sum + order, 0);
-      const yuan = price / 1000;
-      const unit = intradayShowAmount ? '' : ' 手';
-      const more = orders.length >= 50 && volume > listed ? `，前 50 笔 ${intradayQuantity(listed, yuan)}${unit}` : '';
-      return `<div class="queue-title">${label} ${yuan.toFixed(2)} · ${intradayQuantity(volume, yuan)}${unit} · ${orders.length} 笔${more}</div>`
-        + `<div class="queue-orders">${orders.map(order => (order >= 1000 ? `<b>${intradayQuantity(order, yuan)}</b>` : `<span>${intradayQuantity(order, yuan)}</span>`)).join('')}</div>`;
+      // 委托队列只显示手数，不跟「显示金额」切换（2026-12-05 用户要求）
+      const more = orders.length >= 50 && volume > listed ? `，前 50 笔 ${listed} 手` : '';
+      return `<div class="queue-title">${label} ${(price / 1000).toFixed(2)} · ${volume} 手 · ${orders.length} 笔${more}</div>`
+        + `<div class="queue-orders">${orders.map(order => (order >= 1000 ? `<b>${order}</b>` : `<span>${order}</span>`)).join('')}</div>`;
     };
     const html = block(latest[1], '卖一队列') + block(latest[0], '买一队列');
-    return html ? `<div class="queue" title="委托队列：买一、卖一价位上排队的挂单（前 50 笔），1000 手以上的标黄">${html}</div>` : '';
+    return html ? `<div class="queue" title="委托队列：买一、卖一价位上排队的挂单（前 50 笔，手），1000 手以上的标黄">${html}</div>` : '';
   }
 
   // ----- 分时回放（2026-12-05 用户要求）：按分笔放下一根还没揭晓的日 K 的分时，可记买入、卖出，放完后这根日 K 才揭晓 -----
@@ -5265,6 +5346,7 @@
     const replay = intradayReplay;
     if (!replay) return;
     intradayBook = { frames: null, upto: 0, bids: new Map(), asks: new Map() };
+    closeIntradayBookPopup();
     stopIntradayTimer();
     intradayReplay = null;
     if (currentIndex === replay.index) {
@@ -5536,7 +5618,9 @@
     if (!document.getElementById('intradayOverlay').hidden) {
       // 分时图打开时：Esc 关闭，←→ 换天，空格不推进 K 线；回放中：空格播放/暂停，↓ 前进一笔，→ 前进一分钟，B 买入，S 卖出
       if (e.target instanceof HTMLSelectElement || e.target?.type === 'range') return;
-      if (e.code === 'Escape') closeIntraday();
+      const popup = document.getElementById('intradayBookPopup');
+      if (e.code === 'Escape' && !popup.hidden) closeIntradayBookPopup(); // 先关盘口浮窗
+      else if (e.code === 'Escape') closeIntraday();
       else if (intradayReplay && e.code === 'Space') toggleIntradayPlay();
       else if (intradayReplay && e.code === 'ArrowRight') stepIntradayMinute();
       else if (intradayReplay && e.code === 'ArrowDown') stepIntradayTicks(1); // 前进一帧
