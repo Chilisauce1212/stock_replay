@@ -487,10 +487,6 @@
     #intradayTicks .source { color: #5c6573; font-size: 11px; }
     #intradayTicks .tick-row { display: grid; grid-template-columns: 4.6em 3.8em 1fr; gap: 4px; white-space: nowrap; }
     #intradayTicks .tick-row .neutral { color: #e8eaed; }
-    #intradayTicks .tick-row.matched span { color: #818998; }
-    #intradayTicks .tick-row.matched em { font-style: normal; font-size: 10px; color: #a78bfa; margin-left: 2px; }
-    #intradayTicks .unmatched, #intradayBookPopup .unmatched { color: #a78bfa; }
-    #intradayTicks .book-row.unmatched span:last-child, #intradayBookPopup .book-row.unmatched span:last-child { text-align: right; }
     #intradayReplayBar label { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
     #intradayTicks .book { cursor: pointer; }
     #intradayTicks .book:hover { background: #171b21; }
@@ -4851,7 +4847,7 @@
     const bid = book.bids.size ? Math.max(...book.bids.keys()) : 0;
     const ask = book.asks.size ? Math.min(...book.asks.keys()) : 0;
     const label = time < 92500 ? '开盘集合竞价' : '收盘集合竞价';
-    const parts = [`<span class="unmatched">${label}</span>`];
+    const parts = [label];
     if (bid && bid === ask) {
       const price = bid / 1000;
       parts.push(`匹配价 ${intradayColored(price, previousClose, price.toFixed(2))} ${intradayColored(price, previousClose, `${price >= previousClose ? '+' : ''}${((price / previousClose - 1) * 100).toFixed(2)}%`)}`);
@@ -5086,19 +5082,16 @@
     const frames = intradayView.data.frames;
     let html = '';
     if (frames) {
-      const { bids, asks, unmatchedBid, unmatchedAsk } = intradayBookAt(frames, replay.cursor);
-      const askLevels = [...asks].sort((left, right) => left[0] - right[0]).slice(0, 5);
-      const bidLevels = [...bids].sort((left, right) => right[0] - left[0]).slice(0, 5);
+      const levels = intradayBookLevels(intradayBookAt(frames, replay.cursor));
+      const askLevels = levels.askLevels.slice(0, 5);
+      const bidLevels = levels.bidLevels.slice(0, 5);
       const row = (label, level, extra = '') => {
-        const price = level ? level[0] / 1000 : null;
+        const price = level && level[0] ? level[0] / 1000 : null;
         return `<div class="book-row${extra}"><span class="book-side">${label}</span><span class="${price === null ? '' : priceClass(price)}">${price === null ? '--' : price.toFixed(2)}</span><span>${level ? intradayQuantity(level[1], price) : ''}</span></div>`;
       };
       html += '<div class="book" title="点开看全部盘口（最多各 20 档）" onclick="openIntradayBookPopup()">';
-      const unmatched = (label, hands) => (hands > 0 ? `<div class="book-row unmatched" title="集合竞价里没能按匹配价成交的量"><span class="book-side unmatched" style="grid-column: 1 / 3">${label}</span><span>${hands} 手</span></div>` : '');
-      html += unmatched('未匹配卖', unmatchedAsk);
       for (let level = 4; level >= 0; level--) html += row(`卖${level + 1}`, askLevels[level]);
       for (let level = 0; level < 5; level++) html += row(`买${level + 1}`, bidLevels[level], level === 0 ? ' bid1' : '');
-      html += unmatched('未匹配买', unmatchedBid);
       html += '</div>';
       html += intradayQueueHtml(replay.cursor);
     }
@@ -5111,9 +5104,10 @@
       const [, price, volume, side] = ticks[position];
       const match = position >= openCursor - 1 || intradayAuctionEnabled ? auctionRows?.get(position) : null;
       if (match && !(volume > 0)) {
-        // 集合竞价的虚拟匹配：匹配价和匹配量（还没成交），灰色标「匹配」
+        // 集合竞价的虚拟匹配：匹配价和匹配量（9:25 / 15:00 才真正成交），数量用白色，不另外标注（2026-12-06 用户要求）
         shown++;
-        html += `<div class="tick-row matched" title="集合竞价虚拟匹配：按这个价格能成交的量，9:25 / 15:00 才真正成交"><span>${intradayView.tickClock[position]}</span><span>${(match[0] / 1000).toFixed(2)}</span><span>${intradayQuantity(match[1], match[0] / 1000)}<em>匹配</em></span></div>`;
+        const matchPrice = match[0] / 1000;
+        html += `<div class="tick-row" title="集合竞价虚拟匹配"><span>${intradayView.tickClock[position]}</span><span class="${priceClass(matchPrice)}">${matchPrice.toFixed(2)}</span><span class="neutral">${intradayQuantity(match[1], matchPrice)}</span></div>`;
         continue;
       }
       if (!(volume > 0)) continue;
@@ -5152,23 +5146,18 @@
       popup.hidden = true;
       return;
     }
-    const { bids, asks } = intradayBookAt(frames, intradayReplay.cursor);
     const previousClose = intradayView.previousClose;
     const priceClass = price => (price > previousClose + 1e-9 ? 'up' : price < previousClose - 1e-9 ? 'down' : '');
-    const askLevels = [...asks].sort((left, right) => left[0] - right[0]);
-    const bidLevels = [...bids].sort((left, right) => right[0] - left[0]);
+    const { askLevels, bidLevels } = intradayBookLevels(intradayBookAt(frames, intradayReplay.cursor));
     const row = (label, [level, quantity], extra = '') => {
-      const price = level / 1000;
-      return `<div class="book-row${extra}"><span class="book-side">${label}</span><span class="${priceClass(price)}">${price.toFixed(2)}</span><span>${intradayQuantity(quantity, price)}</span></div>`;
+      const price = level ? level / 1000 : null;
+      return `<div class="book-row${extra}"><span class="book-side">${label}</span><span class="${price === null ? '' : priceClass(price)}">${price === null ? '--' : price.toFixed(2)}</span><span>${price === null ? `${quantity}` : intradayQuantity(quantity, price)}</span></div>`;
     };
     let html = '';
     for (let level = askLevels.length - 1; level >= 0; level--) html += row(`卖${level + 1}`, askLevels[level]);
-    const book = intradayBookAt(frames, intradayReplay.cursor);
-    if (book.unmatchedAsk > 0) html = `<div class="book-row unmatched"><span class="book-side unmatched" style="grid-column: 1 / 3">未匹配卖</span><span>${book.unmatchedAsk} 手</span></div>` + html;
     if (!askLevels.length) html += '<div class="book-row"><span class="book-side">卖盘</span><span>--</span><span></span></div>';
     bidLevels.forEach((level, index) => { html += row(`买${index + 1}`, level, index === 0 ? ' bid1' : ''); });
     if (!bidLevels.length) html += '<div class="book-row bid1"><span class="book-side">买盘</span><span>--</span><span></span></div>';
-    if (book.unmatchedBid > 0) html += `<div class="book-row unmatched"><span class="book-side unmatched" style="grid-column: 1 / 3">未匹配买</span><span>${book.unmatchedBid} 手</span></div>`;
     const total = levels => levels.reduce((sum, [level, quantity]) => sum + (intradayShowAmount ? quantity * level / 1000 * 100 : quantity), 0);
     const format = value => (intradayShowAmount
       ? (value >= 1e8 ? `${(value / 1e8).toFixed(2)}亿` : `${(value / 1e4).toFixed(0)}万`)
@@ -5186,6 +5175,15 @@
       popup.append(sum);
     }
     sum.textContent = `卖盘 ${askLevels.length} 档 ${format(total(askLevels))} · 买盘 ${bidLevels.length} 档 ${format(total(bidLevels))}`;
+  }
+
+  // 排好的卖盘（低到高）、买盘（高到低）；集合竞价的未匹配量放在卖二 / 买二，价格写匹配价（2026-12-06 用户要求，不另外标注）
+  function intradayBookLevels(book) {
+    const askLevels = [...book.asks].sort((left, right) => left[0] - right[0]);
+    const bidLevels = [...book.bids].sort((left, right) => right[0] - left[0]);
+    if (book.unmatchedAsk > 0) askLevels.splice(1, 0, [askLevels[0]?.[0] ?? null, book.unmatchedAsk]);
+    if (book.unmatchedBid > 0) bidLevels.splice(1, 0, [bidLevels[0]?.[0] ?? null, book.unmatchedBid]);
+    return { askLevels, bidLevels };
   }
 
   // 从第一帧累积到第 cursor 帧（不含）的盘口；往后走时接着累积，往回拖时从头重算
