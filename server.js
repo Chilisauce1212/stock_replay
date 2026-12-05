@@ -820,7 +820,9 @@ app.get('/api/intraday', async (req, res) => {
       previousClose = await getIntraday(code, prev).then(day => day.close, () => null);
     }
     res.set('Cache-Control', date < new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10) ? 'private, max-age=86400' : 'no-store');
-    res.json({ status_code: 0, ...data, previousClose });
+    // 分笔明细（一天约 4800 条）只在分时回放要的时候给（ticks=1）
+    const { ticks, ...summary } = data;
+    res.json({ status_code: 0, ...(req.query.ticks === '1' ? data : summary), previousClose });
   } catch (err) {
     res.status(502).json({ status_code: -1, msg: `分时数据获取失败: ${err.message}` });
   }
