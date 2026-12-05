@@ -1133,6 +1133,7 @@
       </select>
       <input type="range" id="intradaySeek" min="0" max="4800" value="0" title="拖动跳到某个时刻" oninput="seekIntradayReplay(Number(this.value))">
       <span id="intradayClock">--:--</span>
+      <button type="button" id="intradayUnit" title="右边盘口、委托队列、成交明细的数量单位：手数 / 金额（价格 × 手数 × 100，按当时成交价，不复权）" onclick="toggleIntradayUnit()">显示金额</button>
       <button type="button" id="intradayBuy" title="按当前回放到的最新价记一笔买入（B）。每只票只记一次" onclick="buyIntradayReplay()">买入</button>
       <button type="button" id="intradaySell" title="按当前回放到的最新价记一笔卖出（S）。每只票只记一次；回放里买过的，要到买入的下一个交易日起才能卖（T+1）" onclick="sellIntradayReplay()">卖出</button>
       <button type="button" title="直接显示全天并在主图揭晓这根日 K" onclick="finishIntradayReplay()">结束回放</button>
@@ -4668,6 +4669,28 @@
   const intradayTrades = new Map();
   const intradayCaseKey = () => String(activeCase?.id ?? activeCase?.code ?? '');
   const intradayTrade = () => intradayTrades.get(intradayCaseKey()) || {};
+  // 盘口、队列、成交明细的数量显示手数还是金额（2026-12-05 用户要求），记在浏览器里
+  const INTRADAY_UNIT_STORAGE_KEY = 'kline-intraday-unit:v1';
+  let intradayShowAmount = false;
+  try { intradayShowAmount = localStorage.getItem(INTRADAY_UNIT_STORAGE_KEY) === 'amount'; } catch { intradayShowAmount = false; }
+  // 手数 → 显示文字；金额 = 价格 × 手数 × 100 元，1 亿以上写亿，1 万以上写万
+  function intradayQuantity(hands, price) {
+    if (!intradayShowAmount) return String(hands);
+    const amount = hands * price * 100;
+    if (amount >= 1e8) return `${(amount / 1e8).toFixed(2)}亿`;
+    if (amount >= 1e4) return `${(amount / 1e4).toFixed(amount >= 1e6 ? 0 : 1)}万`;
+    return `${Math.round(amount)}元`;
+  }
+  function toggleIntradayUnit() {
+    intradayShowAmount = !intradayShowAmount;
+    try { localStorage.setItem(INTRADAY_UNIT_STORAGE_KEY, intradayShowAmount ? 'amount' : 'hands'); } catch { /* 只在本次生效 */ }
+    updateIntradayUnitButton();
+    drawIntradayTicks();
+  }
+  function updateIntradayUnitButton() {
+    const button = document.getElementById('intradayUnit');
+    if (button) button.textContent = intradayShowAmount ? '显示手数' : '显示金额';
+  }
   // 回放的盘口：从第一帧累积到 upto 帧的买卖档位（价格单位厘）
   let intradayBook = { frames: null, upto: 0, bids: new Map(), asks: new Map() };
 
@@ -4986,7 +5009,7 @@
       const bidLevels = [...bids].sort((left, right) => right[0] - left[0]).slice(0, 5);
       const row = (label, level, extra = '') => {
         const price = level ? level[0] / 1000 : null;
-        return `<div class="book-row${extra}"><span class="book-side">${label}</span><span class="${price === null ? '' : priceClass(price)}">${price === null ? '--' : price.toFixed(2)}</span><span>${level ? level[1] : ''}</span></div>`;
+        return `<div class="book-row${extra}"><span class="book-side">${label}</span><span class="${price === null ? '' : priceClass(price)}">${price === null ? '--' : price.toFixed(2)}</span><span>${level ? intradayQuantity(level[1], price) : ''}</span></div>`;
       };
       html += '<div class="book">';
       for (let level = 4; level >= 0; level--) html += row(`卖${level + 1}`, askLevels[level]);
@@ -4994,16 +5017,16 @@
       html += '</div>';
       html += intradayQueueHtml(replay.cursor);
     }
-    html += '<div class="trades"><div class="tick-row tick-head"><span>时间</span><span>价格</span><span>手</span><span></span></div>';
+    html += `<div class="trades"><div class="tick-row tick-head"><span>时间</span><span>价格</span><span>${intradayShowAmount ? '金额' : '手'}</span><span></span></div>`;
     const rows = Math.max(6, Math.floor((panel.clientHeight - (frames ? 330 : 0)) / 17));
     let shown = 0;
     for (let position = replay.cursor - 1; position >= 0 && shown < rows; position--) {
       const [, price, volume, side] = ticks[position];
       if (!(volume > 0)) continue;
       shown++;
-      html += `<div class="tick-row"><span>${intradayView.tickClock[position]}</span><span class="${priceClass(price)}">${price.toFixed(2)}</span><span>${volume}</span><span class="${side === 0 ? 'up' : side === 1 ? 'down' : ''}">${side === 0 ? '买' : side === 1 ? '卖' : '-'}</span></div>`;
+      html += `<div class="tick-row"><span>${intradayView.tickClock[position]}</span><span class="${priceClass(price)}">${price.toFixed(2)}</span><span>${intradayQuantity(volume, price)}</span><span class="${side === 0 ? 'up' : side === 1 ? 'down' : ''}">${side === 0 ? '买' : side === 1 ? '卖' : '-'}</span></div>`;
     }
-    html += `</div><div class="source">${frames ? '盘口快照约 3 秒一帧；量单位是手' : '这天没有盘口数据，用的是通达信分笔（时间只到分钟）'}</div>`;
+    html += `</div><div class="source">${frames ? `盘口快照约 3 秒一帧；${intradayShowAmount ? '金额按当时价格算' : '数量单位是手'}` : '这天没有盘口数据，用的是通达信分笔（时间只到分钟）'}</div>`;
     panel.innerHTML = html;
   }
 
@@ -5057,12 +5080,14 @@
       if (!entry || entry === 'none') return '';
       const [, price, volume, orders] = entry;
       const listed = orders.reduce((sum, order) => sum + order, 0);
-      const more = orders.length >= 50 && volume > listed ? `，前 50 笔 ${listed} 手` : '';
-      return `<div class="queue-title">${label} ${(price / 1000).toFixed(2)} · ${volume} 手 · ${orders.length} 笔${more}</div>`
-        + `<div class="queue-orders">${orders.map(order => (order >= 1000 ? `<b>${order}</b>` : `<span>${order}</span>`)).join('')}</div>`;
+      const yuan = price / 1000;
+      const unit = intradayShowAmount ? '' : ' 手';
+      const more = orders.length >= 50 && volume > listed ? `，前 50 笔 ${intradayQuantity(listed, yuan)}${unit}` : '';
+      return `<div class="queue-title">${label} ${yuan.toFixed(2)} · ${intradayQuantity(volume, yuan)}${unit} · ${orders.length} 笔${more}</div>`
+        + `<div class="queue-orders">${orders.map(order => (order >= 1000 ? `<b>${intradayQuantity(order, yuan)}</b>` : `<span>${intradayQuantity(order, yuan)}</span>`)).join('')}</div>`;
     };
     const html = block(latest[1], '卖一队列') + block(latest[0], '买一队列');
-    return html ? `<div class="queue" title="委托队列：买一、卖一价位上排队的挂单（前 50 笔，手），1000 手以上的标黄">${html}</div>` : '';
+    return html ? `<div class="queue" title="委托队列：买一、卖一价位上排队的挂单（前 50 笔），1000 手以上的标黄">${html}</div>` : '';
   }
 
   // ----- 分时回放（2026-12-05 用户要求）：按分笔放下一根还没揭晓的日 K 的分时，可记买入、卖出，放完后这根日 K 才揭晓 -----
@@ -5135,6 +5160,7 @@
     document.getElementById('intradayReplayResult').textContent = '';
     const requestId = ++intradayRequestId;
     intradayReplay = { index, date, cursor: 0, timer: 0, made: [] };
+    updateIntradayUnitButton();
     updateIntradayReplayBar();
     try {
       const data = await loadReplayData(code, date, index, status);
