@@ -13,6 +13,8 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const USE_LOCAL_JSON = process.env.USE_LOCAL_JSON === 'true';
 const { getIntraday, warmUp: warmUpIntraday } = require('./intraday');
+const { getPankou } = require('./pankou');
+const zlib = require('zlib');
 const DAILY_REVIEW_DIR = path.join(__dirname, 'daily-review');
 const CHAIN_STOCKS_FILE = '连板股票.json';
 const TEST_CASE_DIR = path.join(__dirname, 'test-cases');
@@ -825,6 +827,30 @@ app.get('/api/intraday', async (req, res) => {
     res.json({ status_code: 0, ...(req.query.ticks === '1' ? data : summary), previousClose });
   } catch (err) {
     res.status(502).json({ status_code: -1, msg: `分时数据获取失败: ${err.message}` });
+  }
+});
+
+// 盘口回放（pankou.js）：报价簿快照和委托队列。没配置或这天没有数据时 status_code=1，页面退回通达信分笔回放。
+// 一天约 1–3 MB JSON，压缩后发
+app.get('/api/pankou', async (req, res) => {
+  const code = String(req.query.code || '').trim().slice(0, 6);
+  const date = String(req.query.date || '').trim();
+  if (!/^\d{6}$/.test(code) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return res.status(400).json({ status_code: -1, msg: '参数错误' });
+  }
+  try {
+    const data = await getPankou(code, date);
+    const body = JSON.stringify(data ? { status_code: 0, ...data } : { status_code: 1, msg: '这天没有盘口数据' });
+    res.set('Cache-Control', 'no-store');
+    res.type('json');
+    if (/\bgzip\b/.test(req.get('accept-encoding') || '')) {
+      res.set('Content-Encoding', 'gzip');
+      res.send(zlib.gzipSync(body));
+    } else {
+      res.send(body);
+    }
+  } catch (err) {
+    res.status(502).json({ status_code: -1, msg: `盘口数据获取失败: ${err.message}` });
   }
 });
 

@@ -472,15 +472,31 @@
     .intraday-info .down { color: #2ecc71; }
     .intraday-body { flex: 1; min-height: 0; display: flex; gap: 6px; }
     #intradayChart { flex: 1; min-width: 0; min-height: 0; position: relative; }
-    #intradayTicks { width: 200px; overflow: hidden; font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; border-left: 1px solid #2b2f36; padding-left: 6px; color: #b0b8c4; }
+    #intradayTicks { width: 236px; display: flex; flex-direction: column; overflow: hidden; font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; border-left: 1px solid #2b2f36; padding-left: 6px; color: #b0b8c4; }
     #intradayTicks[hidden] { display: none; }
+    #intradayTicks .book { flex: none; border-bottom: 1px solid #2b2f36; padding-bottom: 2px; margin-bottom: 2px; }
+    #intradayTicks .book-row { display: grid; grid-template-columns: 2.4em 4em 1fr; gap: 4px; }
+    #intradayTicks .book-row span:nth-child(3) { text-align: right; }
+    #intradayTicks .book-row.bid1 { border-top: 1px solid #2b2f36; }
+    #intradayTicks .book-side { color: #818998; }
+    #intradayTicks .queue { flex: none; max-height: 34%; overflow-y: auto; border-bottom: 1px solid #2b2f36; padding-bottom: 2px; margin-bottom: 2px; font-size: 11px; line-height: 15px; }
+    #intradayTicks .queue-title { color: #818998; }
+    #intradayTicks .queue-orders { display: flex; flex-wrap: wrap; gap: 0 6px; }
+    #intradayTicks .queue-orders b { color: #f0b90b; font-weight: 600; }
+    #intradayTicks .trades { flex: 1; min-height: 0; overflow: hidden; }
+    #intradayTicks .source { color: #5c6573; font-size: 11px; }
     #intradayTicks .tick-row { display: grid; grid-template-columns: 4.6em 3.8em 1fr 1.2em; gap: 4px; white-space: nowrap; }
     #intradayTicks .tick-row span:nth-child(3) { text-align: right; }
     #intradayTicks .tick-head { color: #818998; border-bottom: 1px solid #2b2f36; margin-bottom: 2px; }
     #intradayTicks .up { color: #ff5c5c; }
     #intradayTicks .down { color: #2ecc71; }
     #intradayBuy { color: #ff5c5c; }
-    @media (max-width: 700px) { #intradayTicks { width: 132px; font-size: 11px; } #intradayTicks .tick-row { grid-template-columns: 3.2em 3.4em 1fr 1em; gap: 2px; } }
+    @media (max-width: 700px) {
+      #intradayTicks { width: 150px; font-size: 11px; line-height: 14px; }
+      #intradayTicks .tick-row { grid-template-columns: 3.4em 3.4em 1fr 1em; gap: 2px; }
+      #intradayTicks .book-row { grid-template-columns: 2em 3.4em 1fr; gap: 2px; }
+      #intradayTicks .queue { font-size: 10px; line-height: 13px; }
+    }
     #intradayProfile { position: absolute; z-index: 2; pointer-events: none; }
     #intradayReplayBar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0; font-size: 13px; color: #b0b8c4; }
     #intradayReplayBar[hidden] { display: none; }
@@ -1104,12 +1120,12 @@
     </div>
     <div id="intradayReplayBar" hidden>
       <button type="button" id="intradayPlay" title="播放 / 暂停（空格）" onclick="toggleIntradayPlay()">▶ 播放</button>
-      <button type="button" title="前进一笔（↓）" onclick="stepIntradayTicks(1)">+1 笔</button>
+      <button type="button" title="前进一帧（↓）。有盘口数据时一帧是一次约 3 秒的盘口快照，没有时是一笔分笔成交" onclick="stepIntradayTicks(1)">+1 帧</button>
       <button type="button" title="前进到这一分钟结束（→）" onclick="stepIntradayMinute()">+1 分</button>
-      <select id="intradaySpeed" title="播放速度。数据是通达信分笔成交，约 3 秒一笔，所以「1 笔 / 3 秒」就是真实速度" onchange="changeIntradaySpeed()">
-        <option value="t3">1 笔 / 3 秒（真实速度）</option>
-        <option value="t1" selected>1 笔 / 秒</option>
-        <option value="t0.2">5 笔 / 秒</option>
+      <select id="intradaySpeed" title="播放速度。数据约 3 秒一帧，所以「1 帧 / 3 秒」约等于真实速度" onchange="changeIntradaySpeed()">
+        <option value="t3">1 帧 / 3 秒（约真实速度）</option>
+        <option value="t1" selected>1 帧 / 秒</option>
+        <option value="t0.2">5 帧 / 秒</option>
         <option value="m1">1 分钟 / 秒</option>
         <option value="m5">5 分钟 / 秒</option>
         <option value="m20">20 分钟 / 秒</option>
@@ -1126,7 +1142,7 @@
     <div class="intraday-info" id="intradayReplayResult"></div>
     <div class="intraday-body">
       <div id="intradayChart"><canvas id="intradayProfile"></canvas><div id="intradayStatus"></div></div>
-      <div id="intradayTicks" hidden title="分笔明细：通达信分笔成交，约 3 秒一笔，时间只到分钟，秒是按这一分钟的笔数均分估的。量的单位是手；买＝主动买，卖＝主动卖"></div>
+      <div id="intradayTicks" hidden></div>
     </div>
   </div>
 </div>
@@ -4652,6 +4668,8 @@
   const intradayTrades = new Map();
   const intradayCaseKey = () => String(activeCase?.id ?? activeCase?.code ?? '');
   const intradayTrade = () => intradayTrades.get(intradayCaseKey()) || {};
+  // 回放的盘口：从第一帧累积到 upto 帧的买卖档位（价格单位厘）
+  let intradayBook = { frames: null, upto: 0, bids: new Map(), asks: new Map() };
 
   function intradayLimitRatio() {
     const code = String(activeCase?.code || '');
@@ -4798,8 +4816,12 @@
       return { time: minute.time, start: Date.UTC(year, month - 1, day, hour, min) / 1000 };
     });
     intradayView = { date, data, previousClose, range, slots, byTime: new Map(), cumulative: new Map(), adjusted: Math.abs(data.close - klineClose) > 0.011 };
-    if (data.ticks) {
-      // 分笔只有分钟，秒按这一分钟的笔数均分估出来（约 3 秒一笔）
+    if (data.ticks && data.clocks) {
+      // 盘口帧有真实的时分秒
+      intradayView.tickClock = data.clocks;
+      intradayView.slotStart = new Map(slots.map(slot => [slot.time, slot.start]));
+    } else if (data.ticks) {
+      // 通达信分笔只有分钟，秒按这一分钟的笔数均分估出来（约 3 秒一笔）
       const perMinute = new Map();
       for (const tick of data.ticks) perMinute.set(tick[0], (perMinute.get(tick[0]) || 0) + 1);
       const seen = new Map();
@@ -4827,13 +4849,15 @@
   }
 
   // 回放时把已放出的分笔汇总成分钟，算法和服务端 intraday.js 的 aggregate 一样
-  function replayMinutes(ticks, count) {
+  function replayMinutes(ticks, count, chartMinutes) {
     const minutes = [];
     let current = null;
     let totalVolume = 0;
     let totalAmount = 0;
     for (let position = 0; position < count && position < ticks.length; position++) {
-      const [time, price, volume, side] = ticks[position];
+      const [rawTime, price, volume, side] = ticks[position];
+      const time = chartMinutes ? chartMinutes[position] : rawTime;
+      if (!time || !(volume > 0)) continue;
       if (!current || current.time !== time) {
         current = { time, open: price, high: price, low: price, highFirst: false, price, volume: 0, amount: 0, average: 0, levels: [] };
         minutes.push(current);
@@ -4866,7 +4890,7 @@
     const view = intradayView;
     if (!view?.slots) return;
     const replay = intradayReplay;
-    const minutes = replay ? replayMinutes(view.data.ticks || [], replay.cursor) : view.data.minutes;
+    const minutes = replay ? replayMinutes(view.data.ticks || [], replay.cursor, view.data.chartMinutes) : view.data.minutes;
     const prices = [];
     const averages = [];
     const percents = [];
@@ -4952,15 +4976,93 @@
       return;
     }
     panel.hidden = false;
-    const rows = Math.max(8, Math.floor(panel.clientHeight / 17) - 1);
     const previousClose = intradayView.previousClose;
-    let html = '<div class="tick-row tick-head"><span>时间</span><span>价格</span><span>手</span><span></span></div>';
-    for (let position = replay.cursor - 1; position >= 0 && position > replay.cursor - 1 - rows; position--) {
-      const [, price, volume, side] = ticks[position];
-      const priceClass = price > previousClose ? 'up' : price < previousClose ? 'down' : '';
-      html += `<div class="tick-row"><span>${intradayView.tickClock[position]}</span><span class="${priceClass}">${price.toFixed(2)}</span><span>${volume}</span><span class="${side === 0 ? 'up' : side === 1 ? 'down' : ''}">${side === 0 ? '买' : side === 1 ? '卖' : '-'}</span></div>`;
+    const priceClass = price => (price > previousClose + 1e-9 ? 'up' : price < previousClose - 1e-9 ? 'down' : '');
+    const frames = intradayView.data.frames;
+    let html = '';
+    if (frames) {
+      const { bids, asks } = intradayBookAt(frames, replay.cursor);
+      const askLevels = [...asks].sort((left, right) => left[0] - right[0]).slice(0, 5);
+      const bidLevels = [...bids].sort((left, right) => right[0] - left[0]).slice(0, 5);
+      const row = (label, level, extra = '') => {
+        const price = level ? level[0] / 1000 : null;
+        return `<div class="book-row${extra}"><span class="book-side">${label}</span><span class="${price === null ? '' : priceClass(price)}">${price === null ? '--' : price.toFixed(2)}</span><span>${level ? level[1] : ''}</span></div>`;
+      };
+      html += '<div class="book">';
+      for (let level = 4; level >= 0; level--) html += row(`卖${level + 1}`, askLevels[level]);
+      for (let level = 0; level < 5; level++) html += row(`买${level + 1}`, bidLevels[level], level === 0 ? ' bid1' : '');
+      html += '</div>';
+      html += intradayQueueHtml(replay.cursor);
     }
+    html += '<div class="trades"><div class="tick-row tick-head"><span>时间</span><span>价格</span><span>手</span><span></span></div>';
+    const rows = Math.max(6, Math.floor((panel.clientHeight - (frames ? 330 : 0)) / 17));
+    let shown = 0;
+    for (let position = replay.cursor - 1; position >= 0 && shown < rows; position--) {
+      const [, price, volume, side] = ticks[position];
+      if (!(volume > 0)) continue;
+      shown++;
+      html += `<div class="tick-row"><span>${intradayView.tickClock[position]}</span><span class="${priceClass(price)}">${price.toFixed(2)}</span><span>${volume}</span><span class="${side === 0 ? 'up' : side === 1 ? 'down' : ''}">${side === 0 ? '买' : side === 1 ? '卖' : '-'}</span></div>`;
+    }
+    html += `</div><div class="source">${frames ? '盘口快照约 3 秒一帧；量单位是手' : '这天没有盘口数据，用的是通达信分笔（时间只到分钟）'}</div>`;
     panel.innerHTML = html;
+  }
+
+  // 从第一帧累积到第 cursor 帧（不含）的盘口；往后走时接着累积，往回拖时从头重算
+  function intradayBookAt(frames, cursor) {
+    if (intradayBook.frames !== frames || cursor < intradayBook.upto) {
+      intradayBook = { frames, upto: 0, bids: new Map(), asks: new Map() };
+    }
+    const { bids, asks } = intradayBook;
+    for (let position = intradayBook.upto; position < cursor && position < frames.length; position++) {
+      // 集合竞价（9:25 前、14:57 起）买一 = 卖一 = 虚拟匹配价，两边都留；连续竞价时同一价位只能在一边
+      const time = frames[position][0];
+      const continuous = time >= 92500 && time < 145700;
+      for (const [price, flag, quantity] of frames[position][4]) {
+        if (flag === 0) {
+          if (continuous) asks.delete(price);
+          bids.set(price, quantity);
+        } else if (flag === 1) {
+          if (continuous) bids.delete(price);
+          asks.set(price, quantity);
+        } else if (flag === 2) {
+          bids.delete(price);
+        } else if (flag === 3) {
+          asks.delete(price);
+        }
+      }
+    }
+    intradayBook.upto = Math.max(intradayBook.upto, Math.min(cursor, frames.length));
+    return intradayBook;
+  }
+
+  // 买一 / 卖一的委托队列：到当前帧时刻为止，两边各自最近的一条记录
+  function intradayQueueHtml(cursor) {
+    const queue = intradayView.data.queue;
+    const frames = intradayView.data.frames;
+    if (!queue?.length || cursor < 1) return '';
+    const now = frames[Math.min(cursor, frames.length) - 1][0];
+    let low = 0;
+    let high = queue.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (queue[middle][0] <= now) low = middle + 1;
+      else high = middle;
+    }
+    const latest = [null, null];
+    for (let position = low - 1; position >= 0 && (!latest[0] || !latest[1]); position--) {
+      // 封死涨停 / 跌停时没有对手盘，数据里那一边是价格为 0 的占位记录，不算
+      for (const entry of queue[position][1]) if (!latest[entry[0]]) latest[entry[0]] = entry[1] > 0 ? entry : 'none';
+    }
+    const block = (entry, label) => {
+      if (!entry || entry === 'none') return '';
+      const [, price, volume, orders] = entry;
+      const listed = orders.reduce((sum, order) => sum + order, 0);
+      const more = orders.length >= 50 && volume > listed ? `，前 50 笔 ${listed} 手` : '';
+      return `<div class="queue-title">${label} ${(price / 1000).toFixed(2)} · ${volume} 手 · ${orders.length} 笔${more}</div>`
+        + `<div class="queue-orders">${orders.map(order => (order >= 1000 ? `<b>${order}</b>` : `<span>${order}</span>`)).join('')}</div>`;
+    };
+    const html = block(latest[1], '卖一队列') + block(latest[0], '买一队列');
+    return html ? `<div class="queue" title="委托队列：买一、卖一价位上排队的挂单（前 50 笔，手），1000 手以上的标黄">${html}</div>` : '';
   }
 
   // ----- 分时回放（2026-12-05 用户要求）：按分笔放下一根还没揭晓的日 K 的分时，可记买入、卖出，放完后这根日 K 才揭晓 -----
@@ -4984,11 +5086,12 @@
     const trade = intradayTrade();
     const label = mark => `${mark.date === replay.date ? '' : `${mark.date.slice(5)} `}${mark.time.slice(0, 5)} ${mark.price.toFixed(2)}`;
     const buyButton = document.getElementById('intradayBuy');
-    buyButton.disabled = Boolean(trade.buy) || replay.cursor < 1;
+    const traded = intradayView?.shown?.volume > 0; // 还没有成交（集合竞价没撮合）时不能买卖
+    buyButton.disabled = Boolean(trade.buy) || !traded;
     buyButton.textContent = trade.buy ? `已买 ${label(trade.buy)}` : '买入';
     const sellButton = document.getElementById('intradaySell');
     const sameDay = Boolean(trade.buy) && trade.buy.date >= replay.date;
-    sellButton.disabled = Boolean(trade.sell) || replay.cursor < 1 || sameDay;
+    sellButton.disabled = Boolean(trade.sell) || !traded || sameDay;
     sellButton.textContent = trade.sell ? `已卖 ${label(trade.sell)}` : sameDay ? '卖出（T+1）' : '卖出';
   }
 
@@ -5034,7 +5137,7 @@
     intradayReplay = { index, date, cursor: 0, timer: 0, made: [] };
     updateIntradayReplayBar();
     try {
-      const data = await loadIntradayData(code, date, index, status, true);
+      const data = await loadReplayData(code, date, index, status);
       if (requestId !== intradayRequestId || !intradayReplay) return;
       status.textContent = '';
       resolveCaseForReplay();
@@ -5115,8 +5218,14 @@
     const trade = { ...intradayTrade() };
     if (trade[kind]) return;
     if (kind === 'sell' && trade.buy && trade.buy.date >= replay.date) return;
-    const tick = ticks[replay.cursor - 1];
-    trade[kind] = { date: replay.date, time: intradayView.tickClock[replay.cursor - 1], price: tick[1], pointTime: intradayView.slotStart.get(tick[0]) + 45 };
+    // 最近一笔有成交的帧（集合竞价没撮合前不能买卖）
+    let position = replay.cursor - 1;
+    const chartMinutes = intradayView.data.chartMinutes;
+    while (position >= 0 && !(ticks[position][2] > 0 && (!chartMinutes || chartMinutes[position]))) position--;
+    if (position < 0) return;
+    const tick = ticks[position];
+    const minute = chartMinutes ? chartMinutes[position] : tick[0];
+    trade[kind] = { date: replay.date, time: intradayView.tickClock[position], price: tick[1], pointTime: intradayView.slotStart.get(minute) + 45 };
     intradayTrades.set(intradayCaseKey(), trade);
     replay.made.push(kind);
     drawIntradaySeries();
@@ -5129,6 +5238,7 @@
   function finishIntradayReplay() {
     const replay = intradayReplay;
     if (!replay) return;
+    intradayBook = { frames: null, upto: 0, bids: new Map(), asks: new Map() };
     stopIntradayTimer();
     intradayReplay = null;
     if (currentIndex === replay.index) {
@@ -5195,6 +5305,43 @@
     if (trade.buy && revealed(trade.buy.date)) markers.push({ time: trade.buy.date, position: 'belowBar', color: '#ff5c5c', shape: 'arrowUp', text: `买 ${trade.buy.time.slice(0, 5)} ${trade.buy.price.toFixed(2)}` });
     if (trade.sell && revealed(trade.sell.date)) markers.push({ time: trade.sell.date, position: 'aboveBar', color: '#38bdf8', shape: 'arrowDown', text: `卖 ${trade.sell.time.slice(0, 5)} ${trade.sell.price.toFixed(2)}` });
     return markers;
+  }
+
+  // 盘口帧 → 回放用的 ticks [原始分钟, 价, 手, 方向]、图上的分钟（09:25 并到 09:30，午休和 15:00 之后不画）、真实时分秒
+  function framesToTicks(pankou) {
+    const pad = value => String(value).padStart(2, '0');
+    const ticks = [];
+    const chartMinutes = [];
+    const clocks = [];
+    for (const [time, price, volume, side] of pankou.frames) {
+      const hour = Math.floor(time / 10000);
+      const minute = Math.floor(time / 100) % 100;
+      const raw = `${pad(hour)}:${pad(minute)}`;
+      ticks.push([raw, price / 1000, volume, side]);
+      clocks.push(`${raw}:${pad(time % 100)}`);
+      const chart = raw < '09:30' ? (raw >= '09:25' ? '09:30' : null)
+        : raw > '15:00' || (raw > '11:30' && raw < '13:00') ? null : raw;
+      chartMinutes.push(chart);
+    }
+    return { ticks, chartMinutes, clocks };
+  }
+
+  // 回放用：先取盘口快照（报价簿 + 委托队列）；这天没有或没配置时退回通达信分笔
+  async function loadReplayData(code, date, index, status) {
+    const key = `${code}|${date}|replay`;
+    if (intradayCache.has(key)) return intradayCache.get(key);
+    const summary = await loadIntradayData(code, date, index, status);
+    status.textContent = '加载盘口数据…';
+    let data = null;
+    try {
+      const payload = await (await fetch(`/api/pankou?code=${encodeURIComponent(code)}&date=${encodeURIComponent(date)}`)).json();
+      if (payload.status_code === 0) data = { ...summary, ...framesToTicks(payload), frames: payload.frames, queue: payload.queue };
+    } catch {
+      // 盘口取不到就用分笔
+    }
+    if (!data) data = await loadIntradayData(code, date, index, status, true);
+    intradayCache.set(key, data);
+    return data;
   }
 
   // withTicks：回放要分笔明细（一天约 4800 条），平时看分时图不要
@@ -5366,7 +5513,7 @@
       if (e.code === 'Escape') closeIntraday();
       else if (intradayReplay && e.code === 'Space') toggleIntradayPlay();
       else if (intradayReplay && e.code === 'ArrowRight') stepIntradayMinute();
-      else if (intradayReplay && e.code === 'ArrowDown') stepIntradayTicks(1);
+      else if (intradayReplay && e.code === 'ArrowDown') stepIntradayTicks(1); // 前进一帧
       else if (intradayReplay && e.code === 'KeyB') buyIntradayReplay();
       else if (intradayReplay && e.code === 'KeyS') sellIntradayReplay();
       else if (e.code === 'ArrowLeft') stepIntraday(-1);
