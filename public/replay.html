@@ -1140,6 +1140,8 @@
     </div>
     <div id="intradayReplayBar" hidden>
       <button type="button" id="intradayPlay" title="播放 / 暂停（空格）" onclick="toggleIntradayPlay()">▶ 播放</button>
+      <button type="button" title="后退一分钟（←）：退到上一分钟的最后一帧" onclick="stepIntradayMinuteBack()">-1 分</button>
+      <button type="button" title="后退一帧（↑）" onclick="stepIntradayTicks(-1)">-1 帧</button>
       <button type="button" title="前进一帧（↓）。有盘口数据时一帧是一次约 3 秒的盘口快照，没有时是一笔分笔成交" onclick="stepIntradayTicks(1)">+1 帧</button>
       <button type="button" title="前进到这一分钟结束（→）" onclick="stepIntradayMinute()">+1 分</button>
       <select id="intradaySpeed" title="播放速度。数据约 3 秒一帧，所以「1 帧 / 3 秒」约等于真实速度" onchange="changeIntradaySpeed()">
@@ -5397,7 +5399,8 @@
   }
 
   function stepIntradayTicks(count) {
-    if (intradayReplay) setIntradayCursor(intradayReplay.cursor + count);
+    // 往回退不能退到关了竞价阶段时的起点之前
+    if (intradayReplay) setIntradayCursor(Math.max(count < 0 ? intradayOpenCursor(intradayView?.data) : 0, intradayReplay.cursor + count));
   }
 
   // 前进到当前这一分钟结束（下一笔所在的那一分钟全部放出）
@@ -5409,6 +5412,17 @@
     const minute = ticks[cursor][0];
     while (cursor < ticks.length && ticks[cursor][0] === minute) cursor++;
     setIntradayCursor(cursor);
+  }
+
+  // 后退到上一分钟结束：把当前这一分钟已放出的帧都收回去
+  function stepIntradayMinuteBack() {
+    const ticks = intradayView?.data?.ticks;
+    if (!intradayReplay || !ticks?.length) return;
+    let cursor = intradayReplay.cursor;
+    if (cursor < 1) return;
+    const minute = ticks[cursor - 1][0];
+    while (cursor > 0 && ticks[cursor - 1][0] === minute) cursor--;
+    setIntradayCursor(Math.max(intradayOpenCursor(intradayView.data), cursor));
   }
 
   function seekIntradayReplay(cursor) {
@@ -5818,7 +5832,7 @@
   // 快捷键推进
   window.addEventListener('keydown', (e) => {
     if (!document.getElementById('intradayOverlay').hidden) {
-      // 分时图打开时：Esc 关闭，←→ 换天，空格不推进 K 线；回放中：空格播放/暂停，↓ 前进一笔，→ 前进一分钟，B 买入，S 卖出
+      // 分时图打开时：Esc 关闭，←→ 换天，空格不推进 K 线；回放中：空格播放/暂停，↓ / ↑ 前进 / 后退一帧，→ / ← 前进 / 后退一分钟，B 买入，S 卖出
       if (e.target instanceof HTMLSelectElement || e.target?.type === 'range') return;
       const popup = document.getElementById('intradayBookPopup');
       if (e.code === 'Escape' && !popup.hidden) closeIntradayBookPopup(); // 先关盘口浮窗
@@ -5826,11 +5840,13 @@
       else if (intradayReplay && e.code === 'Space') toggleIntradayPlay();
       else if (intradayReplay && e.code === 'ArrowRight') stepIntradayMinute();
       else if (intradayReplay && e.code === 'ArrowDown') stepIntradayTicks(1); // 前进一帧
+      else if (intradayReplay && e.code === 'ArrowUp') stepIntradayTicks(-1); // 后退一帧
+      else if (intradayReplay && e.code === 'ArrowLeft') stepIntradayMinuteBack(); // 后退一分钟
       else if (intradayReplay && e.code === 'KeyB') buyIntradayReplay();
       else if (intradayReplay && e.code === 'KeyS') sellIntradayReplay();
       else if (e.code === 'ArrowLeft') stepIntraday(-1);
       else if (e.code === 'ArrowRight') stepIntraday(1);
-      if (['Escape', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+      if (['Escape', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space'].includes(e.code)) e.preventDefault();
       return;
     }
     if (e.code === 'Space') {
