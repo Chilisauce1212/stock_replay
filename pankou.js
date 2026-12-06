@@ -159,20 +159,27 @@ function beijingToday() {
 }
 
 // code 6 位，date YYYY-MM-DD。没配置或这天没有数据返回 null；返回 { frames, queue, previousClose, volume }
-async function getPankou(code, date) {
+// withQueue=false 时只取报价簿（回测用，省一半下载），缓存里 queue 记为 null；以后要队列时再补取
+async function getPankou(code, date, { withQueue = true } = {}) {
   if (!configured()) return null;
   const file = path.join(CACHE_DIR, code, `${date}.json.gz`);
+  let result = null;
   try {
     const cached = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString('utf8'));
-    if (cached.version === CACHE_VERSION) return cached;
+    if (cached.version === CACHE_VERSION) result = cached;
   } catch {
     // 没有缓存或缓存坏了，重新取
   }
-  const rawBook = await fetchRaw('pankou_detail_new', date, code);
-  if (!rawBook) return null;
-  const book = parseBook(rawBook);
-  const rawQueue = await fetchRaw('orderqueueone', date, code);
-  const result = { version: CACHE_VERSION, code, date, ...book, queue: rawQueue ? parseQueue(rawQueue) : [] };
+  if (result && (result.queue !== null || !withQueue)) return result;
+  if (!result) {
+    const rawBook = await fetchRaw('pankou_detail_new', date, code);
+    if (!rawBook) return null;
+    result = { version: CACHE_VERSION, code, date, ...parseBook(rawBook), queue: null };
+  }
+  if (withQueue) {
+    const rawQueue = await fetchRaw('orderqueueone', date, code);
+    result.queue = rawQueue ? parseQueue(rawQueue) : [];
+  }
   // 当天还没收完的不存
   if (date < beijingToday()) {
     try {
