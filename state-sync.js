@@ -21,6 +21,9 @@ const BLOB_PREFIX = `${PREFIX}blobs/`;
 const DIRS = ['reports', 'daily-review', 'test-cases'];
 // 日志、问财登录状态（各机器自己的凭证）、同步自己的记录、临时文件不同步
 const EXCLUDE = [/^reports\/(daily-update|watch)-.*\.log$/, /^reports\/ths-login\.log$/, /^reports\/bark-debug\.pass$/,/^reports\/(wencai|ths)-state\.json$/, /^reports\/\.state-(sync|manifest)\.json$/, /\.tmp$/, /\.sync-tmp$/];
+// 2026-12-07 加：分时、盘口缓存（各机器按需自己下载，盘口缓存几百 MB）和回测明细不同步。
+// 当天它们被一起上传，家宽直连 R2 只有约 200 KB/s，「上传共享状态」挂了一个多小时
+EXCLUDE.push(/^reports\/(intraday|pankou)-cache\//, /^reports\/buy-rule-backtest\.json$/);
 const CHUNK_MIN_BYTES = 8 * 1048576;
 const CHUNK_ENTRIES = 2000;
 const CONCURRENCY = 6;
