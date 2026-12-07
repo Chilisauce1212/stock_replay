@@ -4362,7 +4362,11 @@
           boughtStockNames.join(' ') || '每日复盘完成，没有点击买入的股票'
         );
       } else if (isCustomSource()) {
-        document.getElementById('testStatus').innerText = '自定义回放结束，可输入新的股票代码或名称和日期';
+        // 被跳过的原因（如行情还没有这天的 K 线）要显示出来，不然只看到「结束」不知道为什么（2026-12-07）
+        document.getElementById('testStatus').innerText = pendingCaseNotice
+          ? `${pendingCaseNotice}。可换个日期，或稍后再试`
+          : '自定义回放结束，可输入新的股票代码或名称和日期';
+        pendingCaseNotice = '';
       } else {
         document.getElementById('testStatus').innerText = `回测结束，成功率 ${(successCount / (successCount + failureCount || 1) * 100).toFixed(2)}%`;
         alert(`回测结束\n成功：${successCount}\n失败：${failureCount}\n成功率：${(successCount / (successCount + failureCount || 1) * 100).toFixed(2)}%`);
