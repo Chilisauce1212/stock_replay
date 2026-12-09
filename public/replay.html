@@ -2677,7 +2677,9 @@
     const controller = new AbortController();
     currentNewsAbortController = controller;
     const timeoutId = setTimeout(() => controller.abort(), 30000);
-    fetch(`/api/news?code=${encodeURIComponent(caseItem.code)}&date=${encodeURIComponent(caseItem.date)}&days=${newsTradingDays(caseItem.date)}&ts=${Date.now()}`, {
+    // 今日候选里的一字板二板（二进三）只看首板当天及之前的新闻（2026-12-09 用户要求）
+    const newsDate = caseItem.boardCount >= 2 && caseItem.firstBoardDate ? caseItem.firstBoardDate : caseItem.date;
+    fetch(`/api/news?code=${encodeURIComponent(caseItem.code)}&date=${encodeURIComponent(newsDate)}&days=${newsTradingDays(newsDate)}&ts=${Date.now()}`, {
       cache: 'no-store',
       signal: controller.signal,
     })

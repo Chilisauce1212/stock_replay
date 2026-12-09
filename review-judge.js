@@ -69,7 +69,8 @@ function buildJudges() {
         : [];
     }
 
-    const entry = llm[key];
+    // 新闻判断：今日候选里的一字板二板按首板日取（只看首板当天及之前的新闻，2026-12-09 用户要求）
+    const entry = llm[item.boardCount >= 2 && item.firstBoardDate ? `${item.code}|${item.firstBoardDate}` : key];
     if (entry) {
       const important = entry.result.news.filter(news => news.important);
       const categories = [...new Set(important.flatMap(news => news.categories || []))];

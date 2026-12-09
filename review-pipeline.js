@@ -22,6 +22,8 @@ const NEWS_REPORT = '每日更新新闻';
 const RECENT_SIGNAL_DAYS = 3;
 
 const recordKey = item => `${item.code}|${item.date}`;
+// 新闻按哪天取：今日候选里的一字板二板（boardCount 2）按首板日，只要首板当天及之前的新闻（2026-12-09 用户要求）；其余按 date
+const newsDate = item => (item.boardCount >= 2 && item.firstBoardDate ? item.firstBoardDate : item.date);
 const readLocal = file => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null);
 
 function writeLocal(file, data) {
@@ -92,9 +94,12 @@ async function ensureServer(baseUrl) {
 
 function newsCandidates(records) {
   const llm = readLocal(path.join(REPORTS_DIR, 'news-llm.json')) || {};
-  const recentDates = [...new Set(records.map(item => item.date))].sort().slice(-RECENT_SIGNAL_DAYS);
+  const recentDates = [...new Set(records.map(newsDate))].sort().slice(-RECENT_SIGNAL_DAYS);
+  const seen = new Set();
   return records
+    .map(item => ({ ...item, date: newsDate(item) }))
     .filter(item => !llm[recordKey(item)] || recentDates.includes(item.date))
+    .filter(item => !seen.has(recordKey(item)) && seen.add(recordKey(item)))
     .map(({ id, date, code, marketCode, stockName }) => ({ id, date, code, marketCode, stockName }));
 }
 
