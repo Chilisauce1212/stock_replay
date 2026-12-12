@@ -212,7 +212,8 @@ function buildMonths(byDay, days, stocksOf, times, newsCache, llm, evidence, eve
   // 同新闻成簇补（2026-12-12 用户要求，起因是 2026-11-26 华为昇腾：「英伟达东南亚出货收紧，昇腾服务器与芯片哪些公司有实质业务？」
   // 当天 6 只首板都有，模型只把其中 2 只凭它归进华为昇腾，其余要么没归、要么归在别的题材）。
   // 一条讲具体事件的标题（同样跳过 SHARED_SKIP 那些泛标题），当天有它的首板里，被模型凭它归进同一题材的至少 2 只、且占有它的票的 1/3 以上，
-  // 就算这条新闻成了一簇：有它的其他首板也补进这个题材，已经有别的题材的也加上（一只最多 3 个），同样记 via=1、页面标「同标题补」。
+  // 就算这条新闻成了一簇：有它的其他首板也补进这个题材（一只最多 3 个），同样记 via=1、页面标「同标题补」。
+// 2026-12-12 逐条检查第一版（140 条，约三成不合理）后收紧：只补模型本身没给题材的票，多主题标题不用，剩 15 条。明细写 reports/theme-cluster-additions.json。
   const CLUSTER_MIN = 2;
   const CLUSTER_SHARE = 1 / 3;
   // 只认小簇：有这条标题的首板超过 CLUSTER_MAX_HOLDERS 只的多半是泛泛的盘点；行情盘点、荐股措辞的标题也不用
@@ -220,6 +221,7 @@ function buildMonths(byDay, days, stocksOf, times, newsCache, llm, evidence, eve
   const CLUSTER_MAX_HOLDERS = 10;
   const CLUSTER_SKIP = /爆发|集体|潜力|揭秘|有这些|牛股|新高|沪指|指数|大盘|利好来了|开盘涨停|赛道|收评|午评|早评|盘后|晚报|早报|周报|速递|要闻|热榜|TOP/i;
   let clusterAdded = 0;
+  const clusterLog = []; // 每一条成簇补的明细，写到 reports/theme-cluster-additions.json 方便人工检查
   for (const [date, entry] of Object.entries(events)) {
     if (!byDay.has(date)) continue;
     const cited = new Map(); // 标题 → Map(题材 → { e, keys:Set })
@@ -248,20 +250,29 @@ function buildMonths(byDay, days, stocksOf, times, newsCache, llm, evidence, eve
     for (const [title, byTheme] of cited) {
       const owners = holders.get(title);
       if (!owners || owners.size > CLUSTER_MAX_HOLDERS) continue;
+      // 同一条标题当天被模型用来归两个以上题材的（多主题盘点），不知道该补哪个，不用（2026-12-12 逐条检查后加）
+      if (byTheme.size > 1) continue;
       for (const [theme, { e, keys }] of byTheme) {
         const support = [...keys].filter(key => owners.has(key)).length;
         if (support < CLUSTER_MIN || support < owners.size * CLUSTER_SHARE) continue;
         for (const key of owners) {
           const list = eventsByKey.get(key) || [];
           if (list.some(event => event.t === theme) || list.length >= 3) continue;
+          // 只补模型本身没给题材的票（同标题补出来的不算模型给的）；模型已经明确归了的不再硬加第二个（2026-12-12 逐条检查后加）
+          if (list.some(event => !event.via)) continue;
+          const before = list.map(event => event.t);
           list.push({ t: theme, e, n: title, via: 1 });
           eventsByKey.set(key, list);
           clusterAdded++;
+          const stock = stocksOf(date).find(item => `${item.code}|${date}` === key);
+          clusterLog.push({ date, code: key.split('|')[0], name: stock?.name || '', theme, before, title, support, holders: owners.size });
         }
       }
     }
   }
   console.log(`事件题材：同新闻成簇补了 ${clusterAdded} 个（首板 × 题材）`);
+  fs.writeFileSync(path.join(ROOT, 'reports', 'theme-cluster-additions.json'), `${JSON.stringify(clusterLog, null, 1)}
+`, 'utf8');
   const eventThemesOf = (item, dayIndex) => {
     const firstDate = days[dayIndex - item.streak + 1];
     if (!events[firstDate]) return null;
