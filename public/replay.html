@@ -1283,6 +1283,8 @@
   let boughtReviewViews = new Map(); // 买入或空仓后展示到的位置，回看时直接恢复
   let keepReviewPosition = false;
   let pendingCaseNotice = '';
+  const KLINE_TIMEOUT_MS = 20000;
+  let klineRetryCase = null; // K 线加载超时、等用户点「重试」的那只票
   let calendarYear = 0;
   let customSelectedDate = '';
   const CUSTOM_CALENDAR_FIRST_YEAR = 2010;
@@ -4390,11 +4392,15 @@
     setTestButtons(false);
     setDailyReviewButtons();
 
+    // 20 秒没返回就停下来让用户重试（2026-12-12：经公网隧道偶尔几分钟没有回应，页面一直卡着像死机）
+    klineRetryCase = null;
     fetch(`/api/kline?code=${encodeURIComponent(activeCase.code)}&cutoffDate=${encodeURIComponent(activeCase.date)}`, {
       cache: 'no-store',
+      signal: AbortSignal.timeout(KLINE_TIMEOUT_MS),
     })
       .then(res => res.json())
       .then(res => {
+        if (activeCase !== requestedCase) return; // 等的时候已经换了别的票，旧结果不要覆盖
         if (res.status_code !== 0 || !res.data.length) {
           skipUnavailableCase(requestedCase, '行情源没有返回 K 线数据');
           return;
@@ -4431,8 +4437,17 @@
         setDailyReviewButtons();
         applyAutoSkip();
       })
-      .catch(() => {
-        if (activeCase === requestedCase) skipUnavailableCase(requestedCase, 'K 线请求失败');
+      .catch(error => {
+        if (activeCase !== requestedCase) return;
+        if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+          // 超时不跳过：留在这只票，按钮变「重试」
+          klineRetryCase = requestedCase;
+          document.getElementById('testStatus').innerText = `${requestedCase.stockName || requestedCase.code} 的 K 线 ${KLINE_TIMEOUT_MS / 1000} 秒没加载回来（网络或服务器卡住），点「重试」再取一次`;
+          document.getElementById('nextCaseButton').innerText = '重试';
+          document.getElementById('nextCaseButton').disabled = false;
+          return;
+        }
+        skipUnavailableCase(requestedCase, 'K 线请求失败');
       });
   }
 
@@ -4638,6 +4653,14 @@
 
   function nextTestCase() {
     if (!activeCase) return;
+    if (klineRetryCase && klineRetryCase === activeCase) {
+      // K 线超时后点「重试」：同一只票再取一次
+      klineRetryCase = null;
+      if (isDailyReviewSource()) keepReviewPosition = true;
+      document.getElementById('nextCaseButton').innerText = '空仓';
+      startNextCase();
+      return;
+    }
     if (isDailyReviewSource() && !currentCaseHasFutureData) {
       caseResolved = true;
       markReviewCaseSkipped();

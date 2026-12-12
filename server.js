@@ -42,6 +42,31 @@ const r2Client = sharedR2Client || (!FORCE_LOCAL && R2_ENDPOINT && process.env.R
   : null);
 
 app.use(express.json());
+// 慢请求和事件循环卡顿记日志（2026-12-12 加）：公网访问偶尔几分钟没有回应，靠这两条区分是网站本身卡住还是隧道卡住。
+// 超过 SLOW_REQUEST_MS 才完成、或没完成就被浏览器断开的请求记一行；事件循环被占住超过 1 秒也记一行。
+const SLOW_REQUEST_MS = 3000;
+const logClock = () => new Date(Date.now() + 8 * 3600e3).toISOString().replace('T', ' ').slice(0, 19);
+app.use((req, res, next) => {
+  const started = Date.now();
+  let finished = false;
+  res.on('finish', () => {
+    finished = true;
+    const elapsed = Date.now() - started;
+    if (elapsed >= SLOW_REQUEST_MS) console.log(`[${logClock()}] 慢请求 ${elapsed} ms ${res.statusCode} ${req.method} ${req.originalUrl.slice(0, 160)}`);
+  });
+  res.on('close', () => {
+    if (!finished) console.log(`[${logClock()}] 请求没完成就断开（等了 ${Date.now() - started} ms）${req.method} ${req.originalUrl.slice(0, 160)}`);
+  });
+  next();
+});
+{
+  let expected = Date.now() + 1000;
+  setInterval(() => {
+    const lag = Date.now() - expected;
+    if (lag >= 1000) console.log(`[${logClock()}] 事件循环卡了 ${lag} ms`);
+    expected = Date.now() + 1000;
+  }, 1000).unref();
+}
 app.use(express.static(path.join(__dirname, 'public')));
 
 function readLocalFavorites() {
