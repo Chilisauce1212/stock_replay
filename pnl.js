@@ -7,7 +7,7 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const { Worker, healthyHosts } = require('./tdx_tick');
-const { RULES_VERSION } = require('./review-pnl');
+const { RULES_VERSION, isProvisionalPnl } = require('./review-pnl');
 
 const pnlKey = (code, date) => `${code}|${date}`;
 
@@ -97,7 +97,7 @@ async function main() {
     for (const item of store.cases) {
       const key = pnlKey(item.code, item.date);
       const entry = item.raw.pnl;
-      if (!opt.force && entry && entry.rulesVersion === RULES_VERSION) {
+      if (!opt.force && entry && entry.rulesVersion === RULES_VERSION && !isProvisionalPnl(entry)) {
         store.cached++;
         continue;
       }

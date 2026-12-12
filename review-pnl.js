@@ -156,4 +156,7 @@ async function calcReviewPnl({ code, name, date, tradingDates, worker, isSealed 
 // 盈亏规则变更时递增，已缓存且版本不同的结果会被视为过期并重算
 const RULES_VERSION = 3; // 3：收涨停改为封死口径
 
-module.exports = { calcReviewPnl, RULES_VERSION };
+// 「截至最新数据仍未断板」是临时结果，之后有了新 K 线要重算，不能当最终结果缓存（2026-12-12 发现大东方 11-06 一直停在 11-10 的收盘价）
+const isProvisionalPnl = pnl => String(pnl?.sellReason || '').startsWith('截至最新数据仍未断板');
+
+module.exports = { calcReviewPnl, RULES_VERSION, isProvisionalPnl };

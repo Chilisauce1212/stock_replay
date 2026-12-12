@@ -7,7 +7,7 @@ const fs = require('fs');
 const XLSX = require('xlsx');
 const { S3Client, GetObjectCommand, PutObjectCommand } = require('@aws-sdk/client-s3');
 const { r2Client: sharedR2Client, R2_BUCKET: sharedR2Bucket, FORCE_LOCAL, readJson, writeJson, listJsonKeys } = require('./r2-storage');
-const { calcReviewPnl, RULES_VERSION } = require('./review-pnl');
+const { calcReviewPnl, RULES_VERSION, isProvisionalPnl } = require('./review-pnl');
 const pnlKey = (code, date) => `${code}|${date}`;
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -917,7 +917,7 @@ async function loadPnlCache() {
   const items = new Map();
   const add = (data) => {
     for (const item of Array.isArray(data) ? data : []) {
-      if (!item || !item.pnl || item.pnl.rulesVersion !== RULES_VERSION) continue;
+      if (!item || !item.pnl || item.pnl.rulesVersion !== RULES_VERSION || isProvisionalPnl(item.pnl)) continue;
       const date = String(item.date || '').trim();
       const normalized = /^\d{8}$/.test(date) ? `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}` : date;
       items.set(pnlKey(String(item.code || '').trim(), normalized), item.pnl);
