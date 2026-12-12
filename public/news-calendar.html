@@ -569,7 +569,7 @@
           const shown = stock.s === 1 && fxNews ? { t: fxNews.t, u: fxNews.u } : found.n ? { t: found.n, u: news?.u } : null;
           const source = shown ? `<div class="src">${shown.u ? `<a href="${escapeAttr(shown.u)}" target="_blank" rel="noopener">${escapeHtml(shown.t)}</a>` : escapeHtml(shown.t)}</div>` : '';
           const shared = found.via === 2 ? ' <span class="tag" title="第一遍没归进来，复看时模型按它自己的新闻归进当天已有的这个题材">复看补</span>'
-            : found.via ? ' <span class="tag" title="模型没把这只归进来；它的新闻里有这个题材其他票当天被引作依据的同一条标题，按同标题补进来">同标题补</span>' : '';
+            : found.via ? ' <span class="tag" title="模型没把这只归进这个题材；它的新闻里有这个题材其他票当天被引作依据的同一条标题（这只原来没有题材，或者这条标题当天成了一簇：有它的票里至少 2 只、1/3 以上被凭它归进这个题材），按同标题补进来">同标题补</span>' : '';
           return `<span class="why">${escapeHtml(found.e)}</span>${shared}${source}`;
         }
         const evidenced = (evidenceOf(stock, date) || []).filter(item => item.e && item.n);
