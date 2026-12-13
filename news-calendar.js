@@ -24,7 +24,7 @@ const { RULES, makeTagger, buildDays } = require('./stock-pick');
 const { fetchPool, updateLimitUpList } = require('./limit-up-list');
 const { Worker, healthyHosts } = require('./tdx_tick');
 const { divergence, isCandidate } = require('./theme-divergence');
-const { makeThemeMerger } = require('./theme-events');
+const { makeThemeMerger, mysticTagsOf } = require('./theme-events');
 
 const ROOT = __dirname;
 const REPORTS_DIR = path.join(ROOT, 'reports');
@@ -210,6 +210,20 @@ function buildMonths(byDay, days, stocksOf, times, newsCache, llm, evidence, eve
     }
   }
   console.log(`事件题材：同标题补了 ${sharedAdded} 只首板`);
+  // 名称玄学（2026-12-13 用户要求）：首板当天涨停原因写了 X字辈、“东方”之类名字炒作的，加上玄学题材，记 via=3（页面标「涨停原因」）。
+  // 放在同标题补之后（同标题补只补一个题材都没有的票，玄学题材不该挡住它）。只看首板当天的原因，不用后面连板日的；实质题材由玄学复看从它自己的新闻里补
+  for (const [date, entry] of Object.entries(events)) {
+    if (!entry.themes || !byDay.has(date)) continue;
+    for (const item of stocksOf(date)) {
+      if (item.streak !== 1) continue;
+      const key = `${item.code}|${date}`;
+      for (const theme of mysticTagsOf(item.reason, item.name).map(merge)) {
+        if (!eventsByKey.has(key)) eventsByKey.set(key, []);
+        const list = eventsByKey.get(key);
+        if (!list.some(event => event.t === theme)) list.push({ t: theme, e: `涨停原因：${theme}（名称玄学）`, via: 3 });
+      }
+    }
+  }
   const eventThemesOf = (item, dayIndex) => {
     const firstDate = days[dayIndex - item.streak + 1];
     if (!events[firstDate]) return null;

@@ -568,7 +568,8 @@
           // 分化时首板的新闻简介统一换成代表新闻（首板里最能说明这次发酵的一条，news-calendar.js 算的 fx.rt），不用逐只展开对照
           const shown = stock.s === 1 && fxNews ? { t: fxNews.t, u: fxNews.u } : found.n ? { t: found.n, u: news?.u } : null;
           const source = shown ? `<div class="src">${shown.u ? `<a href="${escapeAttr(shown.u)}" target="_blank" rel="noopener">${escapeHtml(shown.t)}</a>` : escapeHtml(shown.t)}</div>` : '';
-          const shared = found.via === 2 ? ' <span class="tag" title="第一遍没归进来，复看时模型按它自己的新闻归进当天已有的这个题材">复看补</span>'
+          const shared = found.via === 3 ? ' <span class="tag" title="首板当天的涨停原因写了名字炒作（X字辈、带某个词），按名称玄学归进来">涨停原因</span>'
+            : found.via === 2 ? ' <span class="tag" title="第一遍没归进来，复看时模型按它自己的新闻归进当天已有的这个题材">复看补</span>'
             : found.via ? ' <span class="tag" title="模型没把这只归进来；它的新闻里有这个题材其他票当天被引作依据的同一条标题，按同标题补进来">同标题补</span>' : '';
           return `<span class="why">${escapeHtml(found.e)}</span>${shared}${source}`;
         }

@@ -78,6 +78,26 @@ const MYSTIC_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-mystic.md');
 // （不只认东方和羊：历史上还有马字股、马字辈、华字辈；以后的生肖、别的字，只要模型的催化里这样写就能认出来）
 const isMysticTheme = ({ theme, event }) => theme === '东方系' || /(字辈|字股|字头)$/.test(theme)
   || /玄学|谐音|生肖|名字|名称|[带含][“"「]?.[”"」]?字/.test(event || '');
+// 涨停原因里的名称玄学标签（2026-12-13 用户要求：首板当天的涨停原因写了就算，不写死哪个字或词）。
+// 认这几种写法：X字辈 / X字个股 / X字股 / X字炒作（中字头是央企，不算）、谐音、生肖、名称包含“X”、
+// 整个标签就是加引号的短词、并且这个词就在这只票的名字里（“东方”“东方系”之于东方环宇；“苏超”“开盘啦”这类不在名字里的不算）。
+// 返回规整后的玄学题材名：X字辈、X系（“东方”→ 东方系，名称包含“海洋”→ 海洋系），其余（谐音、生肖）记「名称玄学」
+const QUOTES = /[“”"「」'‘’]/g;
+function mysticTagsOf(reason, stockName = '') {
+  const names = [];
+  for (const raw of String(reason || '').split('+')) {
+    const tag = raw.trim();
+    const bare = tag.replace(QUOTES, '');
+    let name = '';
+    let matched;
+    if ((matched = bare.match(/^(.)字(?:辈|个股炒作|个股|股|炒作)$/))) name = `${matched[1]}字辈`;
+    else if ((matched = tag.match(/名称包含[“"「](.{1,4})[”"」]/))) name = `${matched[1]}系`;
+    else if (/^[“”"「][^“”"「」]{1,4}[“”"」]$/.test(tag) && stockName.includes(bare.replace(/系$/, ''))) name = `${bare.replace(/系$/, '')}系`;
+    else if (/谐音|生肖/.test(tag)) name = '名称玄学';
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
 const VOCABULARY_DAYS = 30;
 const VOCABULARY_MAX = 120;
 const CONFIRM_ABOVE = 20; // 超过这么多天要 --yes
@@ -93,6 +113,8 @@ function parseArgs(argv) {
     else if (argument === '--yes' || argument === '-y') options.yes = true;
     else if (argument === '--news-only') options.newsOnly = true;
     else if (argument === '--review-only') options.reviewOnly = true;
+    else if (argument === '--dry-run') options.dryRun = true; // 只数每一遍要处理多少天、多少只，不调模型、不写结果（缺的新闻照样补）
+    else if (argument === '--mystic-only') options.mysticOnly = true; // 只跑玄学复看（第一遍、复看用已有结果）
     else if (argument === '--help' || argument === '-h') options.help = true;
     else throw new Error(`未知参数 ${argument}`);
   }
@@ -262,17 +284,19 @@ async function main() {
     return entry && entry.promptHash === promptHash && entry.model === process.env.MODEL && Boolean(entry.thinking) === options.thinking && entry.inputHash === plan.inputHash;
   };
   // --review-only：第一遍沿用已有结果（提示词改过也不重跑），只跑复看和玄学复看
-  const todo = options.reviewOnly ? [] : plans.filter(plan => !isFresh(plan));
+  const todo = options.reviewOnly || options.mysticOnly ? [] : plans.filter(plan => !isFresh(plan));
   const stockCount = todo.reduce((sum, plan) => sum + plan.input.stocks.length, 0);
   const missing = todo.reduce((sum, plan) => sum + plan.missing, 0);
   const chars = todo.reduce((sum, plan) => sum + JSON.stringify(plan.input).length, 0);
   console.log(`${inRange.length} 个交易日，需要处理 ${todo.length} 天，有新闻的首板 ${stockCount} 只（缺新闻缓存 ${missing} 只），输入约 ${chars} 字，${process.env.MODEL}，${options.thinking ? '开思考' : '关思考'}，prompt ${promptHash}`);
-  if (todo.length > CONFIRM_ABOVE && !options.yes) throw new Error(`要调用大模型 ${todo.length} 次，超过 ${CONFIRM_ABOVE} 次。确认后加 --yes 重跑`);
+  if (options.dryRun) todo.length = 0;
+  else if (todo.length > CONFIRM_ABOVE && !options.yes) throw new Error(`要调用大模型 ${todo.length} 次，超过 ${CONFIRM_ABOVE} 次。确认后加 --yes 重跑`);
 
   const usage = { input: 0, cached: 0, output: 0 };
   const started = Date.now();
   let failed = 0;
   const save = () => {
+    if (options.dryRun) return;
     fs.writeFileSync(`${outFile}.tmp`, `${JSON.stringify(saved)}\n`, 'utf8');
     fs.renameSync(`${outFile}.tmp`, outFile);
   };
@@ -334,6 +358,7 @@ async function main() {
   }).filter(Boolean);
   const reviewTodo = reviews.filter(({ entry, inputHash }) => !(entry[field] && entry[field].promptHash === reviewHash && entry[field].model === process.env.MODEL && entry[field].inputHash === inputHash));
   console.log(`${label}：${reviews.length} 天里需要处理 ${reviewTodo.length} 天，要看的首板 ${reviewTodo.reduce((sum, item) => sum + item.input.stocks.length, 0)} 只，prompt ${reviewHash}`);
+  if (options.dryRun) return;
   if (reviewTodo.length > CONFIRM_ABOVE && !options.yes) throw new Error(`${label}要调用大模型 ${reviewTodo.length} 次，超过 ${CONFIRM_ABOVE} 次。确认后加 --yes 重跑`);
   let nextReview = 0;
   let reviewAssigned = 0;
@@ -381,7 +406,7 @@ async function main() {
   }));
   if (reviewTodo.length) console.log(`${label}共补进 ${reviewAssigned} 只`);
   };
-  await runReviewPass({
+  if (!options.mysticOnly) await runReviewPass({
     field: 'review',
     label: '复看',
     promptFile: REVIEW_PROMPT_FILE,
@@ -394,15 +419,20 @@ async function main() {
     field: 'mystic',
     label: '玄学复看',
     promptFile: MYSTIC_PROMPT_FILE,
-    // 第一遍和复看加起来只有玄学题材的首板；input 里带上它的玄学题材（mystic 字段）
+    // 送玄学复看的首板：第一遍和复看加起来只有玄学题材的，或首板当天涨停原因写了名称玄学、模型又没给实质题材的；
+    // input 里带上它的玄学题材（mystic 字段）。涨停原因只用来挑票，不交给模型
     pickStocks: (plan, entry) => {
+      const boardOf = new Map(plan.boards.map(board => [board.key, board]));
       const themesOf = new Map();
       for (const item of entry.themes) for (const stock of item.stocks) themesOf.set(stock.key, [...(themesOf.get(stock.key) || []), { theme: merge(item.theme), event: item.event }]);
       for (const item of entry.review?.assign || []) themesOf.set(item.key, [...(themesOf.get(item.key) || []), { theme: merge(item.theme), event: item.event }]);
       return plan.input.stocks.flatMap(stock => {
-        const list = themesOf.get(plan.lookup.get(stock.id)) || [];
-        if (!list.length || !list.every(isMysticTheme)) return [];
-        return [{ ...stock, mystic: list.map(item => item.theme) }];
+        const key = plan.lookup.get(stock.id);
+        const list = themesOf.get(key) || [];
+        const board = boardOf.get(key);
+        const fromReason = board ? mysticTagsOf(board.reason, board.name).map(merge) : [];
+        if (!list.every(isMysticTheme) || (!list.length && !fromReason.length)) return [];
+        return [{ ...stock, mystic: [...new Set([...list.map(item => item.theme), ...fromReason])] }];
       });
     },
   });
@@ -414,7 +444,7 @@ async function main() {
   if (failed) process.exitCode = 1;
 }
 
-module.exports = { makeThemeMerger, ROUNDUP_TITLE };
+module.exports = { makeThemeMerger, ROUNDUP_TITLE, mysticTagsOf };
 
 if (require.main === module) main().catch(error => {
   console.error(`新闻事件归题材失败: ${error instanceof Error ? error.message : error}`);
