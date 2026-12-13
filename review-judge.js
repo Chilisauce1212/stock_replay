@@ -60,6 +60,11 @@ function buildJudges() {
         .sort((left, right) => right.streak - left.streak);
       judge.peerCount = peers.length;
       judge.peers = peers.slice(0, MAX_PEERS_LISTED).map(other => ({ name: other.name, streak: other.streak }));
+      // 按题材分开列（2026-12-13 用户要求）：[{ theme, count, peers }]，页面每个题材一行
+      judge.peersByTheme = themes.map(theme => {
+        const list = peers.filter(other => other.tags.includes(theme));
+        return { theme, count: list.length, peers: list.slice(0, MAX_PEERS_LISTED).map(other => ({ name: other.name, streak: other.streak })) };
+      });
       const yesterday = index > 0 ? byDay.get(days[index - 1]) : null;
       judge.broken = yesterday
         ? [...yesterday.values()]

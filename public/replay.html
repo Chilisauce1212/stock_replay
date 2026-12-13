@@ -2513,9 +2513,15 @@
     };
     line('涨停原因', judge.reason || '暂无', 'news-judge-reason');
     if (judge.themes) {
-      const peers = (judge.peers || []).map(peer => peer.streak > 1 ? `${peer.name}(${peer.streak}板)` : peer.name);
-      const more = judge.peerCount > peers.length ? ` 等${judge.peerCount}家` : '';
-      line('同题材', judge.peerCount ? `${judge.peerCount}家：${peers.join('、')}${more}` : '当天没有同题材涨停（独苗）');
+      const names = list => list.map(peer => peer.streak > 1 ? `${peer.name}(${peer.streak}板)` : peer.name).join('、');
+      const peerText = (count, list) => count ? `${count}家：${names(list)}${count > list.length ? ` 等${count}家` : ''}` : '独苗';
+      if (judge.peersByTheme?.length > 1) {
+        // 多个题材时按题材分行列同题材涨停（2026-12-13）；第一行是合计
+        line('同题材', judge.peerCount ? `合计${judge.peerCount}家` : '当天没有同题材涨停（独苗）');
+        for (const group of judge.peersByTheme) line(`· ${group.theme}`, peerText(group.count, group.peers));
+      } else {
+        line('同题材', judge.peerCount ? peerText(judge.peerCount, judge.peers || []) : '当天没有同题材涨停（独苗）');
+      }
       if (judge.broken?.length) line('刚断板', judge.broken.map(peer => `${peer.name}(${peer.streak}板)`).join('、'));
     }
     if (judge.news) {
