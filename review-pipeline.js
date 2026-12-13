@@ -164,4 +164,4 @@ async function finishTodayFile({ yes = false } = {}) {
   runNode('review-judge.js', ['今日候选', ...(r2Client ? ['--upload'] : [])], { label: '写入判断结果' });
 }
 
-module.exports = { finishReviewFile, finishTodayFile, ensureServer };
+module.exports = { finishReviewFile, finishTodayFile, ensureServer, runNews };

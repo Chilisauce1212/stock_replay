@@ -6,7 +6,8 @@
 //   2. T(X) 所在年份的一进二回测：追加 → 每日复盘 / 连板股票同步 → 小于 30 元 → 盈亏 → 新闻判断 → 写入每日复盘
 //      （turnover_json.js 起始 结束，见 review-pipeline.js）；1 月份同时处理上一年的文件（12 月末的票要到 1 月才算得出盈亏）
 //   2b. 四连板及以上（extract-price-cases.js --recent-days 40 → pnl.js → review-judge.js → 上传，只重查最近 40 天的首板）
-//   3. T(X) 所在年份的二进三回测（erjinsan-cases.js --min-boards 2 → pnl.js → 上传；二板一字、三板 10:30 前打板，暂不做新闻判断）；1 月同时处理上一年
+//   3. T(X) 所在年份的二进三回测（erjinsan-cases.js --min-boards 2 → pnl.js → 新闻判断（按首板日，2026-12-13 加）→ review-judge.js → 上传；
+//      二板一字、三板 10:30 前打板）；1 月同时处理上一年
 //   3b. 二进三五连板及以上：从各年二进三回测里筛 ≥5 板（不再查逐笔）→ 上传
 //   4. 可转债名单（convertible-bonds.js，复盘页「有转债只能空仓」用）→ 连板情绪周期（limit-up-cycle.js，配了 R2 时 --upload）
 //   5. 新闻事件归题材（theme-events.js，关思考，T(X) 当天的首板调用一次，缺的新闻先补）
@@ -37,6 +38,7 @@ require('dotenv').config({ quiet: true });
 const { r2Client, listJsonKeys, pruneBackups, writeJson } = require('./r2-storage');
 const { latestClosedTradeDay } = require('./limit-up-list');
 const { timeStep, printSummary } = require('./step-timing');
+const { runNews } = require('./review-pipeline');
 
 const ROOT = __dirname;
 const CASE_FILE = /^一进二回测_(\d{8})_(\d{8})\.json$/;
@@ -127,6 +129,13 @@ async function main() {
     try {
       runNode(`二进三回测 ${item}`, 'erjinsan-cases.js', ['--start', `${item}0101`, '--end', `${item}1231`, '--min-boards', '2', '--out', file]);
       runNode(`二进三盈亏 ${item}`, 'pnl.js', [file]);
+      // 新闻判断（2026-12-13 用户要求）：没判断过的首板送模型（按首板日取新闻，同一进二），再把判断写进 judge 字段；失败不挡上传
+      try {
+        await runNews(`${file}.json`, { yes: false });
+        runNode(`二进三新闻判断 ${item}`, 'review-judge.js', [file]);
+      } catch (error) {
+        console.error(`!!! ${file} 新闻判断没完成: ${error.message}`);
+      }
       if (r2Client) {
         const records = JSON.parse(fs.readFileSync(path.join(ROOT, 'daily-review', `${file}.json`), 'utf8'));
         await writeJson(`daily-review/${file}.json`, records);
