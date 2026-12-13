@@ -24,6 +24,8 @@ const REPLAY_AFTER_COUNT = 30;
 const HISTORY_REQUEST_COUNT = 300;
 const TRADE_DAY_URL = 'https://data.10jqka.com.cn/dataapi/limit_up/trade_day';
 const TIMELINE_URL = 'https://m.10jqka.com.cn/app/timeline/v2/list';
+// 同花顺新闻时间线复用连接（2026-12-13）：每页都新建连接时，批量补新闻期间常卡在约 3 秒（疑似建连重试），连带复盘页打开新闻变慢
+const TIMELINE_AGENT = new (require('https').Agent)({ keepAlive: true, maxSockets: 8 });
 const THS_COOKIE = String(process.env.THS_COOKIE || '').trim();
 const R2_BUCKET = sharedR2Bucket;
 const R2_OBJECT_KEY = process.env.R2_OBJECT_KEY || 'favorites.json';
@@ -529,6 +531,7 @@ async function fetchPinnedTimeline(code, date) {
       ...(THS_COOKIE ? { Cookie: THS_COOKIE } : {}),
     },
     timeout: 15000,
+    httpsAgent: TIMELINE_AGENT,
     validateStatus: status => status < 500,
   });
   if (response.data?.errorCode !== 0) {
@@ -558,6 +561,7 @@ async function fetchTimeline(code, startDate, endDate) {
         ...(THS_COOKIE ? { Cookie: THS_COOKIE } : {}),
       },
       timeout: 15000,
+      httpsAgent: TIMELINE_AGENT,
       validateStatus: status => status < 500,
     });
     if (response.data?.errorCode !== 0) {
