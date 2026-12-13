@@ -9,8 +9,9 @@
 // 第二遍「复看」：当天没归进任何题材的首板再调用一次，只能归进当天已有的题材（存在 review 里，页面标「复看补」）。
 // 输出：reports/theme-events.json，键是日期；prompt、模型、思考开关和当天输入都没变的不重新调用（词表变了不算）。
 //
-// 用法: npm run theme-events -- --start 2026-01-01 [--end 2026-12-31] [--thinking] [--out 文件名] [--yes] [--news-only]
+// 用法: npm run theme-events -- --start 2026-01-01 [--end 2026-12-31] [--thinking] [--out 文件名] [--yes] [--news-only] [--review-only]
 //   --news-only：只补新闻缓存，不调用模型
+//   --review-only：第一遍沿用已有结果（提示词改过也不重跑），只跑复看和玄学复看
 require('dotenv').config({ quiet: true });
 
 const fs = require('fs');
@@ -72,6 +73,11 @@ const REPORTS_DIR = path.join(ROOT, 'reports');
 const PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events.md');
 // 复看：第一遍没归类的首板再看一遍，只能归进当天已有的题材
 const REVIEW_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-review.md');
+const MYSTIC_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-mystic.md');
+// 名称玄学题材（2026-12-13）：东方系，或 X字辈 / X字股 / X字头，或催化里写着玄学、谐音、生肖、名字、名称、带 / 含某个字
+// （不只认东方和羊：历史上还有马字股、马字辈、华字辈；以后的生肖、别的字，只要模型的催化里这样写就能认出来）
+const isMysticTheme = ({ theme, event }) => theme === '东方系' || /(字辈|字股|字头)$/.test(theme)
+  || /玄学|谐音|生肖|名字|名称|[带含][“"「]?.[”"」]?字/.test(event || '');
 const VOCABULARY_DAYS = 30;
 const VOCABULARY_MAX = 120;
 const CONFIRM_ABOVE = 20; // 超过这么多天要 --yes
@@ -86,6 +92,7 @@ function parseArgs(argv) {
     else if (argument === '--out') options.out = path.basename(String(argv[++index] || ''));
     else if (argument === '--yes' || argument === '-y') options.yes = true;
     else if (argument === '--news-only') options.newsOnly = true;
+    else if (argument === '--review-only') options.reviewOnly = true;
     else if (argument === '--help' || argument === '-h') options.help = true;
     else throw new Error(`未知参数 ${argument}`);
   }
@@ -254,7 +261,8 @@ async function main() {
     const entry = saved[plan.date];
     return entry && entry.promptHash === promptHash && entry.model === process.env.MODEL && Boolean(entry.thinking) === options.thinking && entry.inputHash === plan.inputHash;
   };
-  const todo = plans.filter(plan => !isFresh(plan));
+  // --review-only：第一遍沿用已有结果（提示词改过也不重跑），只跑复看和玄学复看
+  const todo = options.reviewOnly ? [] : plans.filter(plan => !isFresh(plan));
   const stockCount = todo.reduce((sum, plan) => sum + plan.input.stocks.length, 0);
   const missing = todo.reduce((sum, plan) => sum + plan.missing, 0);
   const chars = todo.reduce((sum, plan) => sum + JSON.stringify(plan.input).length, 0);
@@ -307,15 +315,16 @@ async function main() {
   }
   save();
 
-  // 复看：每天第一遍没归进任何题材的首板，再交给模型看能不能归进当天已有的题材（prompts/theme-events-review.md），
-  // 结果存在 saved[日期].review，不改第一遍的 themes；各天互不依赖，并发跑
-  const reviewSystem = readSystemPrompt(REVIEW_PROMPT_FILE);
+  // 复看类的一遍（各天互不依赖，并发跑），结果存在 saved[日期][field]，不改第一遍的 themes：
+  //   review：第一遍没归进任何题材的首板，看能不能归进当天已有的题材（prompts/theme-events-review.md）
+  //   mystic：第一遍只被归进名称玄学题材（东方系、X字辈）的首板，从自己的新闻里找真实催化补一个实质题材（prompts/theme-events-mystic.md，2026-12-13）
+  const runReviewPass = async ({ field, label, promptFile, pickStocks }) => {
+  const reviewSystem = readSystemPrompt(promptFile);
   const reviewHash = hashOf(reviewSystem);
   const reviews = plans.map(plan => {
     const entry = saved[plan.date];
     if (!entry?.themes?.length) return null;
-    const grouped = new Set(entry.themes.flatMap(item => item.stocks.map(stock => stock.key)));
-    const stocks = plan.input.stocks.filter(stock => !grouped.has(plan.lookup.get(stock.id)));
+    const stocks = pickStocks(plan, entry);
     const used = new Set(stocks.flatMap(stock => stock.news));
     const themes = [...new Map(entry.themes.map(item => [merge(item.theme), { theme: merge(item.theme), event: item.event }])).values()];
     // 近期用过的题材名（今天已有的不重复列），当天没有对应题材时优先沿用
@@ -323,9 +332,9 @@ async function main() {
     const input = { date: plan.date, themes, vocabulary, news: plan.input.news.filter(item => used.has(item.id)), stocks };
     return { plan, entry, input, inputHash: hashOf(input) };
   }).filter(Boolean);
-  const reviewTodo = reviews.filter(({ entry, inputHash }) => !(entry.review && entry.review.promptHash === reviewHash && entry.review.model === process.env.MODEL && entry.review.inputHash === inputHash));
-  console.log(`复看：${reviews.length} 天里需要处理 ${reviewTodo.length} 天，没归类的首板 ${reviewTodo.reduce((sum, item) => sum + item.input.stocks.length, 0)} 只，prompt ${reviewHash}`);
-  if (reviewTodo.length > CONFIRM_ABOVE && !options.yes) throw new Error(`复看要调用大模型 ${reviewTodo.length} 次，超过 ${CONFIRM_ABOVE} 次。确认后加 --yes 重跑`);
+  const reviewTodo = reviews.filter(({ entry, inputHash }) => !(entry[field] && entry[field].promptHash === reviewHash && entry[field].model === process.env.MODEL && entry[field].inputHash === inputHash));
+  console.log(`${label}：${reviews.length} 天里需要处理 ${reviewTodo.length} 天，要看的首板 ${reviewTodo.reduce((sum, item) => sum + item.input.stocks.length, 0)} 只，prompt ${reviewHash}`);
+  if (reviewTodo.length > CONFIRM_ABOVE && !options.yes) throw new Error(`${label}要调用大模型 ${reviewTodo.length} 次，超过 ${CONFIRM_ABOVE} 次。确认后加 --yes 重跑`);
   let nextReview = 0;
   let reviewAssigned = 0;
   await Promise.all(Array.from({ length: Math.min(4, reviewTodo.length) }, async () => {
@@ -333,7 +342,7 @@ async function main() {
       const { plan, entry, input, inputHash } = reviewTodo[nextReview++];
       const base = { promptHash: reviewHash, inputHash, model: process.env.MODEL, fetchedAt: new Date().toISOString() };
       if (!input.stocks.length) {
-        entry.review = { ...base, assign: [], usage: {} };
+        entry[field] = { ...base, assign: [], usage: {} };
         continue;
       }
       const themeEvents = new Map(input.themes.map(item => [item.theme, item.event]));
@@ -353,7 +362,7 @@ async function main() {
             const event = themeEvents.get(theme) || String(item.event || '').trim() || newsIds[0].slice(0, 30);
             assign.push({ key, theme, event, newsIds, ...(themeEvents.has(theme) ? {} : { fresh: 1 }) });
           }
-          entry.review = { ...base, assign, usage: reply.usage };
+          entry[field] = { ...base, assign, usage: reply.usage };
           for (const field of Object.keys(usage)) usage[field] += Number(reply.usage[field] || 0);
           reviewAssigned += new Set(assign.map(item => item.key)).size;
           lastError = null;
@@ -365,12 +374,38 @@ async function main() {
       }
       if (lastError) {
         failed++;
-        console.error(`${plan.date} 复看失败：${lastError.message}`);
-      } else console.log(`${plan.date} 复看：${input.stocks.length} 只没归类的补进 ${new Set(entry.review.assign.map(item => item.key)).size} 只`);
+        console.error(`${plan.date} ${label}失败：${lastError.message}`);
+      } else console.log(`${plan.date} ${label}：${input.stocks.length} 只里补进 ${new Set(entry[field].assign.map(item => item.key)).size} 只`);
       save();
     }
   }));
-  if (reviewTodo.length) console.log(`复看共补进 ${reviewAssigned} 只`);
+  if (reviewTodo.length) console.log(`${label}共补进 ${reviewAssigned} 只`);
+  };
+  await runReviewPass({
+    field: 'review',
+    label: '复看',
+    promptFile: REVIEW_PROMPT_FILE,
+    pickStocks: (plan, entry) => {
+      const grouped = new Set(entry.themes.flatMap(item => item.stocks.map(stock => stock.key)));
+      return plan.input.stocks.filter(stock => !grouped.has(plan.lookup.get(stock.id)));
+    },
+  });
+  await runReviewPass({
+    field: 'mystic',
+    label: '玄学复看',
+    promptFile: MYSTIC_PROMPT_FILE,
+    // 第一遍和复看加起来只有玄学题材的首板；input 里带上它的玄学题材（mystic 字段）
+    pickStocks: (plan, entry) => {
+      const themesOf = new Map();
+      for (const item of entry.themes) for (const stock of item.stocks) themesOf.set(stock.key, [...(themesOf.get(stock.key) || []), { theme: merge(item.theme), event: item.event }]);
+      for (const item of entry.review?.assign || []) themesOf.set(item.key, [...(themesOf.get(item.key) || []), { theme: merge(item.theme), event: item.event }]);
+      return plan.input.stocks.flatMap(stock => {
+        const list = themesOf.get(plan.lookup.get(stock.id)) || [];
+        if (!list.length || !list.every(isMysticTheme)) return [];
+        return [{ ...stock, mystic: list.map(item => item.theme) }];
+      });
+    },
+  });
   save();
   const cost = price => (usage.cached * price.cached + usage.input * price.input + usage.output * price.output) / 1e6;
   const totalInput = usage.input + usage.cached;
