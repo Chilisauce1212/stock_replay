@@ -9,7 +9,7 @@
 // 活跃度、量堆由页面按 K 线实时计算，这里不写。
 //
 // 用法: npm run review-judge -- [文件名关键字...] [--upload]
-//   不带关键字则处理 daily-review/ 下今日候选、四连板及以上和全部「一进二回测_*.json」；--upload 同时更新 R2 的 daily-review/ 同名文件
+//   不带关键字则处理 daily-review/ 下今日候选、四连板及以上、全部「一进二回测_*.json」和二进三（二进三回测_*、二进三五连板及以上，2026-12-13 加；新闻判断按首板日取）；--upload 同时更新 R2 的 daily-review/ 同名文件
 //   （读 R2 上的版本、只改 judge 字段再写回，不覆盖 R2 上的其他改动）
 require('dotenv').config({ quiet: true });
 
@@ -115,7 +115,7 @@ async function main() {
     return;
   }
   const files = fs.readdirSync(REVIEW_DIR)
-    .filter(file => /^(今日候选|四连板及以上|一进二回测_.*)\.json$/.test(file))
+    .filter(file => /^(今日候选|四连板及以上|一进二回测_.*|二进三回测_.*|二进三五连板及以上).json$/.test(file))
     .filter(file => !options.keywords.length || options.keywords.some(keyword => file.includes(keyword)));
   if (!files.length) throw new Error('daily-review/ 下没有匹配的 JSON');
 
