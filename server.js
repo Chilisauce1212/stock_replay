@@ -619,7 +619,8 @@ app.get('/api/news', async (req, res) => {
   }
 });
 
-// 真实持仓的股票代码（2026-12-14 用户要求：盯盘的兑现点量只提醒持仓里的票）：软路由的 watch-sync.js 每分钟来取。
+// 今天卖得了的持仓股票代码（2026-12-14 用户要求：盯盘的兑现点量只提醒持仓里的票）：阿里云 ai-bark（经反向隧道 6001）
+// 每 30 秒来取（软路由的 watch-sync.js 备用，现在不跑）。
 // 从本机下单驱动（127.0.0.1:8710，只读的持仓查询）读，缓存 30 秒；只回代码，不回数量、成本。
 // 网站经公网隧道对外，所以必须带 .env 的 HELD_CODES_TOKEN（请求头 x-held-token），没配置就不开放。
 // 返回 { ok: true, codes: ['600505', …], at } 或 { ok: false, msg }（查不到时 watch-sync 退回按自选全部提醒）
@@ -637,10 +638,11 @@ function queryDriverPositions() {
           if (!result.ok || !Array.isArray(result.rows)) return reject(new Error(`下单驱动查持仓失败（${result.err ?? result.msg ?? '没有 rows'}）`));
           // 一行都没有：客户端的持仓表可能正在刷新（约 10 秒一次）或刚重启，当作查不到，不当空仓
           if (!result.rows.length) return reject(new Error('下单驱动返回的持仓表是空的，当作查不到'));
-          // 列（xiadan-api/sdk/xdtrade.py 的 POS_COLS）：1 代码、3 股票余额。余额为 0 的是当天卖完的，不算持仓；
+          // 列（xiadan-api/sdk/xdtrade.py 的 POS_COLS）：1 代码、4 可用余额。兑现点是卖出提示，只算今天卖得了的：
+          // 可用 > 0。当天买的（T+1，可用 0）、当天卖完的、卖单已挂满冻结的都不算（2026-12-14 用户反馈横店影视当天买入也被提醒）；
           // 只留沪深 A 股，逆回购（888880 等）不算
           resolve([...new Set(result.rows
-            .filter(row => Number(row[3]) > 0)
+            .filter(row => Number(row[4]) > 0)
             .map(row => String(row[1] || '').trim())
             .filter(code => /^(00|30|60|68)\d{4}$/.test(code)))].sort());
         } catch (error) {
