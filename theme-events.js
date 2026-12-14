@@ -74,6 +74,9 @@ const PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events.md');
 // 复看：第一遍没归类的首板再看一遍，只能归进当天已有的题材
 const REVIEW_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-review.md');
 const MYSTIC_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-mystic.md');
+// 并购重组复看（2026-12-14）：只归了并购重组的首板，用它的重要新闻（news-llm 判为重要、类别不只是资本运作转型）找第二个题材
+const SECOND_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-second.md');
+const NEWS_LLM_FILE = path.join(ROOT, 'reports', 'news-llm.json');
 // 名称玄学题材（2026-12-13）：东方系，或 X字辈 / X字股 / X字头，或催化里写着玄学、谐音、生肖、名字、名称、带 / 含某个字
 // （不只认东方和羊：历史上还有马字股、马字辈、华字辈；以后的生肖、别的字，只要模型的催化里这样写就能认出来）
 const isMysticTheme = ({ theme, event }) => theme === '东方系' || /(字辈|字股|字头)$/.test(theme)
@@ -115,6 +118,7 @@ function parseArgs(argv) {
     else if (argument === '--review-only') options.reviewOnly = true;
     else if (argument === '--dry-run') options.dryRun = true; // 只数每一遍要处理多少天、多少只，不调模型、不写结果（缺的新闻照样补）
     else if (argument === '--mystic-only') options.mysticOnly = true; // 只跑玄学复看（第一遍、复看用已有结果）
+    else if (argument === '--second-only') options.secondOnly = true; // 只跑并购重组复看（前几遍用已有结果）
     else if (argument === '--help' || argument === '-h') options.help = true;
     else throw new Error(`未知参数 ${argument}`);
   }
@@ -284,7 +288,7 @@ async function main() {
     return entry && entry.promptHash === promptHash && entry.model === process.env.MODEL && Boolean(entry.thinking) === options.thinking && entry.inputHash === plan.inputHash;
   };
   // --review-only：第一遍沿用已有结果（提示词改过也不重跑），只跑复看和玄学复看
-  const todo = options.reviewOnly || options.mysticOnly ? [] : plans.filter(plan => !isFresh(plan));
+  const todo = options.reviewOnly || options.mysticOnly || options.secondOnly ? [] : plans.filter(plan => !isFresh(plan));
   const stockCount = todo.reduce((sum, plan) => sum + plan.input.stocks.length, 0);
   const missing = todo.reduce((sum, plan) => sum + plan.missing, 0);
   const chars = todo.reduce((sum, plan) => sum + JSON.stringify(plan.input).length, 0);
@@ -406,7 +410,7 @@ async function main() {
   }));
   if (reviewTodo.length) console.log(`${label}共补进 ${reviewAssigned} 只`);
   };
-  if (!options.mysticOnly) await runReviewPass({
+  if (!options.mysticOnly && !options.secondOnly) await runReviewPass({
     field: 'review',
     label: '复看',
     promptFile: REVIEW_PROMPT_FILE,
@@ -415,7 +419,7 @@ async function main() {
       return plan.input.stocks.filter(stock => !grouped.has(plan.lookup.get(stock.id)));
     },
   });
-  await runReviewPass({
+  if (!options.secondOnly) await runReviewPass({
     field: 'mystic',
     label: '玄学复看',
     promptFile: MYSTIC_PROMPT_FILE,
@@ -436,6 +440,45 @@ async function main() {
       });
     },
   });
+  // 并购重组复看（2026-12-14 用户要求）：前面几遍加起来只归了「并购重组」的首板，看能不能加第二个题材。
+  // 第二题材和第一遍一样要有重要新闻：只送新闻判断（reports/news-llm.json）判为重要、并且类别不只是「资本运作转型」的新闻；
+  // 没有这种新闻（只有并购重组的消息）或没有新闻判断结果的首板不送。mentions 也只留这些新闻的
+  const newsLlm = readJson(NEWS_LLM_FILE, {});
+  const importantTitles = key => {
+    const entry = newsLlm[key];
+    if (!entry?.result?.news) return null;
+    const titles = new Set();
+    for (const item of entry.result.news) {
+      if (!item.important || !(item.categories || []).some(category => category !== '资本运作转型')) continue;
+      const raw = String(entry.newsIds?.[Number(String(item.id).slice(1)) - 1] || '');
+      titles.add(raw.slice(raw.indexOf('|') + 1).trim());
+    }
+    return titles;
+  };
+  let secondNoJudge = 0;
+  if (!options.mysticOnly) await runReviewPass({
+    field: 'second',
+    label: '并购重组复看',
+    promptFile: SECOND_PROMPT_FILE,
+    pickStocks: (plan, entry) => {
+      const themesOf = new Map();
+      const add = (key, theme) => themesOf.set(key, new Set([...(themesOf.get(key) || []), merge(theme)]));
+      for (const item of entry.themes) for (const stock of item.stocks) add(stock.key, item.theme);
+      for (const item of [...(entry.review?.assign || []), ...(entry.mystic?.assign || [])]) add(item.key, item.theme);
+      return plan.input.stocks.flatMap(stock => {
+        const key = plan.lookup.get(stock.id);
+        const themes = themesOf.get(key);
+        if (!themes || themes.size !== 1 || !themes.has('并购重组')) return [];
+        const titles = importantTitles(key);
+        if (!titles) { secondNoJudge++; return []; }
+        const news = stock.news.filter(id => titles.has(plan.lookup.get(id)));
+        if (!news.length) return [];
+        const mentions = (stock.mentions || []).filter(item => news.includes(item.news));
+        return [{ id: stock.id, name: stock.name, news, ...(mentions.length ? { mentions } : {}) }];
+      });
+    },
+  });
+  if (secondNoJudge) console.log(`并购重组复看：另有 ${secondNoJudge} 只只归了并购重组、但没有新闻判断结果，没送`);
   save();
   const cost = price => (usage.cached * price.cached + usage.input * price.input + usage.output * price.output) / 1e6;
   const totalInput = usage.input + usage.cached;

@@ -168,7 +168,7 @@ function buildMonths(byDay, days, stocksOf, times, newsCache, llm, evidence, eve
     if (!entry.themes) console.log(`事件题材 ${date} 没有结果`);
     // 复看（第一遍没归类、第二遍模型按新闻归进当天已有题材的），记 via=2，页面标「复看补」
     // 玄学复看（mystic，2026-12-13）：只被归了东方系、X字辈这类玄学题材的首板，模型从它自己的新闻里补的实质题材，同样记 via=2
-    for (const item of [...(entry.review?.assign || []), ...(entry.mystic?.assign || [])]) {
+    for (const item of [...(entry.review?.assign || []), ...(entry.mystic?.assign || []), ...(entry.second?.assign || [])]) {
       const theme = merge(item.theme);
       if (!eventsByKey.has(item.key)) eventsByKey.set(item.key, []);
       const list = eventsByKey.get(item.key);
