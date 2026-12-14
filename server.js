@@ -626,25 +626,18 @@ app.get('/api/news', async (req, res) => {
 // 返回 { ok: true, codes: ['600505', …], at } 或 { ok: false, msg }（查不到时 watch-sync 退回按自选全部提醒）
 const HELD_CACHE_MS = 30_000;
 let heldCache = null;
-function queryDriverPositions() {
+// 下单驱动的只读查询（/q?k=pos|funds，只读客户端内存，不到 1ms）。ok=false 或格式不对就抛错；返回 rows（字符串二维数组）
+function queryDriver(kind) {
   return new Promise((resolve, reject) => {
-    const request = http.get({ host: '127.0.0.1', port: Number(process.env.XD_PORT || 8710), path: '/q?k=pos', timeout: 5000 }, response => {
+    const request = http.get({ host: '127.0.0.1', port: Number(process.env.XD_PORT || 8710), path: `/q?k=${kind}`, timeout: 5000 }, response => {
       let body = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { body += chunk; });
       response.on('end', () => {
         try {
           const result = JSON.parse(body);
-          if (!result.ok || !Array.isArray(result.rows)) return reject(new Error(`下单驱动查持仓失败（${result.err ?? result.msg ?? '没有 rows'}）`));
-          // 一行都没有：客户端的持仓表可能正在刷新（约 10 秒一次）或刚重启，当作查不到，不当空仓
-          if (!result.rows.length) return reject(new Error('下单驱动返回的持仓表是空的，当作查不到'));
-          // 列（xiadan-api/sdk/xdtrade.py 的 POS_COLS）：1 代码、4 可用余额。兑现点是卖出提示，只算今天卖得了的：
-          // 可用 > 0。当天买的（T+1，可用 0）、当天卖完的、卖单已挂满冻结的都不算（2026-12-14 用户反馈横店影视当天买入也被提醒）；
-          // 只留沪深 A 股，逆回购（888880 等）不算
-          resolve([...new Set(result.rows
-            .filter(row => Number(row[4]) > 0)
-            .map(row => String(row[1] || '').trim())
-            .filter(code => /^(00|30|60|68)\d{4}$/.test(code)))].sort());
+          if (!result.ok || !Array.isArray(result.rows)) return reject(new Error(`下单驱动查${kind}失败（${result.err ?? result.msg ?? '没有 rows'}）`));
+          resolve(result.rows);
         } catch (error) {
           reject(new Error(`下单驱动返回看不懂：${error.message}`));
         }
@@ -654,6 +647,27 @@ function queryDriverPositions() {
     request.on('error', error => reject(new Error(`连不上下单驱动（${error.code || error.message}）`)));
   });
 }
+
+async function queryDriverPositions() {
+  const rows = await queryDriver('pos');
+  if (!rows.length) {
+    // 持仓表一行都没有：可能是真空仓（前一天卖完，今天连余额 0 的行也没了），也可能是表刚好在刷新或客户端刚重启。
+    // 再查资金表交叉确认（本地量化会话建议，2026-12-14）：股票市值（第 6 列，xdtrade.py 的 FUNDS_COLS）为 0 才算真空仓；
+    // 市值 > 0、资金表查不到或也是空的，都当作查不到（调用方退回按自选全部提醒）
+    const funds = await queryDriver('funds').catch(() => []);
+    const stockValue = funds.length ? Number(funds[0][6]) : NaN;
+    if (stockValue === 0) return [];
+    throw new Error(`持仓表是空的，资金表${funds.length ? `股票市值 ${funds[0][6]}` : '也查不到'}，当作查不到`);
+  }
+  // 列（xiadan-api/sdk/xdtrade.py 的 POS_COLS）：1 代码、4 可用余额。兑现点是卖出提示，只算今天卖得了的：
+  // 可用 > 0。当天买的（T+1，可用 0）、当天卖完的、卖单已挂满冻结的都不算（2026-12-14 用户反馈横店影视当天买入也被提醒）；
+  // 只留沪深 A 股，逆回购（888880 等）不算
+  return [...new Set(rows
+    .filter(row => Number(row[4]) > 0)
+    .map(row => String(row[1] || '').trim())
+    .filter(code => /^(00|30|60|68)\d{4}$/.test(code)))].sort();
+}
+
 app.get('/api/held-codes', async (req, res) => {
   const expected = process.env.HELD_CODES_TOKEN || '';
   const given = String(req.get('x-held-token') || '');
