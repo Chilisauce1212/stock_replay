@@ -2,6 +2,7 @@ require('dotenv').config();
 
 const express = require('express');
 const axios = require('axios');
+const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const XLSX = require('xlsx');
@@ -616,6 +617,51 @@ app.get('/api/news', async (req, res) => {
     console.error(`实时新闻查询失败 ${code}: ${error.message}`);
     res.status(502).json({ status_code: -1, msg: `实时新闻获取失败: ${error.message}` });
   }
+});
+
+// 真实持仓的股票代码（2026-12-14 用户要求：盯盘的兑现点量只提醒持仓里的票）：软路由的 watch-sync.js 每分钟来取。
+// 从本机下单驱动（127.0.0.1:8710，只读的持仓查询）读，缓存 30 秒；只回代码，不回数量、成本。
+// 网站经公网隧道对外，所以必须带 .env 的 HELD_CODES_TOKEN（请求头 x-held-token），没配置就不开放。
+// 返回 { ok: true, codes: ['600505', …], at } 或 { ok: false, msg }（查不到时 watch-sync 退回按自选全部提醒）
+const HELD_CACHE_MS = 30_000;
+let heldCache = null;
+function queryDriverPositions() {
+  return new Promise((resolve, reject) => {
+    const request = http.get({ host: '127.0.0.1', port: Number(process.env.XD_PORT || 8710), path: '/q?k=pos', timeout: 5000 }, response => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => { body += chunk; });
+      response.on('end', () => {
+        try {
+          const result = JSON.parse(body);
+          if (!result.ok || !Array.isArray(result.rows)) return reject(new Error(`下单驱动查持仓失败（${result.err ?? result.msg ?? '没有 rows'}）`));
+          // 第 2 列是证券代码（xiadan-api/sdk/xdtrade.py 的 POS_COLS）；只留沪深 A 股，逆回购（888880 等）不算
+          resolve([...new Set(result.rows.map(row => String(row[1] || '').trim()).filter(code => /^(00|30|60|68)d{4}$/.test(code)))].sort());
+        } catch (error) {
+          reject(new Error(`下单驱动返回看不懂：${error.message}`));
+        }
+      });
+    });
+    request.on('timeout', () => request.destroy(new Error('下单驱动 5 秒没回应')));
+    request.on('error', error => reject(new Error(`连不上下单驱动（${error.code || error.message}）`)));
+  });
+}
+app.get('/api/held-codes', async (req, res) => {
+  const expected = process.env.HELD_CODES_TOKEN || '';
+  const given = String(req.get('x-held-token') || '');
+  const crypto = require('crypto');
+  if (!expected || given.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected))) {
+    return res.status(403).json({ ok: false, msg: '没有权限' });
+  }
+  res.set('Cache-Control', 'no-store');
+  if (heldCache && Date.now() - heldCache.time < HELD_CACHE_MS) return res.json(heldCache.body);
+  try {
+    const codes = await queryDriverPositions();
+    heldCache = { time: Date.now(), body: { ok: true, codes, at: new Date().toISOString() } };
+  } catch (error) {
+    heldCache = { time: Date.now(), body: { ok: false, msg: error.message } };
+  }
+  res.json(heldCache.body);
 });
 
 // 按名称、拼音首字母或代码搜 A 股（每日复盘自定义模式用）：腾讯证券的联想接口，不要 key；只留沪深北 A 股

@@ -9,6 +9,8 @@
 //     ai-bark 盘中按累计成交量到它的 60%、80%、100% 各提醒一次。每只股票一天算一次（取一次同花顺日 K）
 //   - 同花顺登录失效、快过期：照旧经 Bark 提醒一次；读不到名单时不同步，ai-bark 那边按上次的名单继续盯
 //   - ai-bark 连续 5 次收不到：经 Bark 提醒一次
+//   - 2026-12-14 起兑现点量只送真实持仓里的票（用户要求「没在持仓的不要盯」）：每分钟到笔记本 HELD_CODES_URL
+//     （server.js 的 /api/held-codes，带 HELD_CODES_TOKEN）取持仓代码；取不到时退回按自选全部送（用户定）
 // .env 里要有 WATCH_SYNC_URL（https://ai.onecontext.cloud/watchsync）和 WATCH_SYNC_TOKEN（和 ai-bark 的 .env 里同一个值）。
 // 想退回原来的做法（软路由自己盯、自己推送）：把 cron 里的 run-watch-sync.sh 换回 run-watch.sh。
 // 用法: node watch-sync.js [--once（同步一次就退出）] [--until 15:01]
@@ -57,6 +59,17 @@ async function exitVolumes(symbols) {
   return volumes;
 }
 
+// 真实持仓代码（笔记本 /api/held-codes）。没配置或取不到返回 null，调用方退回按自选全部送
+const HELD_URL = process.env.HELD_CODES_URL || '';
+const HELD_TOKEN = process.env.HELD_CODES_TOKEN || '';
+async function fetchHeld() {
+  if (!HELD_URL || !HELD_TOKEN) throw new Error('.env 里没有 HELD_CODES_URL 或 HELD_CODES_TOKEN');
+  const response = await fetch(HELD_URL, { headers: { 'x-held-token': HELD_TOKEN }, signal: AbortSignal.timeout(8000) });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || !body.ok || !Array.isArray(body.codes)) throw new Error(body.msg || `HTTP ${response.status}`);
+  return new Set(body.codes);
+}
+
 async function push(symbols, volumes) {
   const response = await fetch(SYNC_URL, {
     method: 'POST',
@@ -74,6 +87,7 @@ async function main() {
   let last = null;
   let listWarned = false;
   let pushErrors = 0;
+  let lastHeldNote = null;
   do {
     let symbols = null;
     try {
@@ -93,6 +107,17 @@ async function main() {
       } catch (error) {
         log(`兑现点量出错：${error.message}`);
       }
+      // 只留持仓里的票；持仓取不到就全部送（状态变化时记一行）
+      let heldNote;
+      try {
+        const held = await fetchHeld();
+        volumes = Object.fromEntries(Object.entries(volumes).filter(([symbol]) => held.has(symbol.slice(2))));
+        heldNote = `持仓 ${held.size} 只`;
+      } catch (error) {
+        heldNote = `持仓取不到（${error.message}），兑现点量按自选全部送`;
+      }
+      if (heldNote !== lastHeldNote) log(heldNote);
+      lastHeldNote = heldNote;
       try {
         const result = await push(symbols, volumes);
         pushErrors = 0;
