@@ -635,8 +635,14 @@ function queryDriverPositions() {
         try {
           const result = JSON.parse(body);
           if (!result.ok || !Array.isArray(result.rows)) return reject(new Error(`下单驱动查持仓失败（${result.err ?? result.msg ?? '没有 rows'}）`));
-          // 第 2 列是证券代码（xiadan-api/sdk/xdtrade.py 的 POS_COLS）；只留沪深 A 股，逆回购（888880 等）不算
-          resolve([...new Set(result.rows.map(row => String(row[1] || '').trim()).filter(code => /^(00|30|60|68)d{4}$/.test(code)))].sort());
+          // 一行都没有：客户端的持仓表可能正在刷新（约 10 秒一次）或刚重启，当作查不到，不当空仓
+          if (!result.rows.length) return reject(new Error('下单驱动返回的持仓表是空的，当作查不到'));
+          // 列（xiadan-api/sdk/xdtrade.py 的 POS_COLS）：1 代码、3 股票余额。余额为 0 的是当天卖完的，不算持仓；
+          // 只留沪深 A 股，逆回购（888880 等）不算
+          resolve([...new Set(result.rows
+            .filter(row => Number(row[3]) > 0)
+            .map(row => String(row[1] || '').trim())
+            .filter(code => /^(00|30|60|68)\d{4}$/.test(code)))].sort());
         } catch (error) {
           reject(new Error(`下单驱动返回看不懂：${error.message}`));
         }
