@@ -2513,18 +2513,11 @@
       box.appendChild(row);
     };
     line('涨停原因', judge.reason || '暂无', 'news-judge-reason');
-    if (judge.themes) {
-      const names = list => list.map(peer => peer.streak > 1 ? `${peer.name}(${peer.streak}板)` : peer.name).join('、');
-      const peerText = (count, list) => count ? `${count}家：${names(list)}${count > list.length ? ` 等${count}家` : ''}` : '独苗';
-      if (judge.peersByTheme?.length > 1) {
-        // 多个题材时按题材分行列同题材涨停（2026-12-13）；第一行是合计
-        line('同题材', judge.peerCount ? `合计${judge.peerCount}家` : '当天没有同题材涨停（独苗）');
-        for (const group of judge.peersByTheme) line(`· ${group.theme}`, peerText(group.count, group.peers));
-      } else {
-        line('同题材', judge.peerCount ? peerText(judge.peerCount, judge.peers || []) : '当天没有同题材涨停（独苗）');
-      }
-      if (judge.broken?.length) line('刚断板', judge.broken.map(peer => `${peer.name}(${peer.streak}板)`).join('、'));
-    }
+    // 同题材（2026-12-15 用户要求改按新闻事件题材）：先占位，新闻日历那个月取到后再填；
+    // 这一天还没有事件题材（没跑过归类）时，退回按涨停原因的标签列，并注明「按涨停原因」
+    const peerBox = document.createElement('div');
+    box.appendChild(peerBox);
+    renderPeerLines(peerBox, activeCase, judge);
     if (judge.news) {
       const verdictClass = judge.news.verdict === '强类' ? 'news-judge-good' : 'news-judge-weak';
       line('新闻判断', judge.news.verdict === '无' ? '无重要新闻' : `${judge.news.verdict}：${judge.news.categories.join('、')}`, verdictClass);
@@ -2545,6 +2538,63 @@
     }
     return calendarMonths.get(month);
   }
+  async function renderPeerLines(peerBox, current, judge) {
+    const line = (label, text) => {
+      const row = document.createElement('div');
+      row.className = 'news-judge-line';
+      const name = document.createElement('span');
+      name.className = 'news-judge-label';
+      name.textContent = label;
+      const value = document.createElement('span');
+      value.textContent = text;
+      row.append(name, value);
+      peerBox.appendChild(row);
+    };
+    const names = list => list.map(peer => peer.streak > 1 ? `${peer.name}(${peer.streak}板)` : peer.name).join('、');
+    const MAX_LISTED = 12;
+    const peerText = (count, list) => (count ? `${count}家：${names(list)}${count > list.length ? ` 等${count}家` : ''}` : '独苗');
+    const byReason = () => {
+      if (!judge.themes) return;
+      if (judge.peersByTheme?.length > 1) {
+        line('同题材', judge.peerCount ? `按涨停原因，合计${judge.peerCount}家` : '按涨停原因，当天没有同题材涨停（独苗）');
+        for (const group of judge.peersByTheme) line(`· ${group.theme}`, peerText(group.count, group.peers));
+      } else {
+        line('同题材', `按涨停原因，${judge.peerCount ? peerText(judge.peerCount, judge.peers || []) : '当天没有同题材涨停（独苗）'}`);
+      }
+    };
+    const brokenLine = () => {
+      if (judge.broken?.length) line('刚断板', judge.broken.map(peer => `${peer.name}(${peer.streak}板)`).join('、'));
+    };
+    const data = current?.date ? await loadCalendarMonth(current.date.slice(0, 7)) : null;
+    if (activeCase !== current || !peerBox.isConnected) return;
+    const day = data?.days?.find(item => item.d === current.date);
+    const stock = day?.stocks?.find(item => item.c === current.code);
+    if (!stock || !Array.isArray(stock.et)) {
+      byReason();
+      brokenLine();
+      return;
+    }
+    if (!stock.et.length) {
+      line('同题材', '首板新闻里没有事件题材');
+    } else {
+      // 当天同一新闻事件题材的票（连板票按它首板时归的题材，和新闻日历同一口径），板数高的在前
+      const groups = stock.et.map(theme => {
+        const peers = day.stocks.filter(item => item.c !== current.code && (item.et || []).includes(theme))
+          .sort((left, right) => (right.s || 1) - (left.s || 1))
+          .map(item => ({ name: item.n, streak: item.s || 1 }));
+        return { theme, count: peers.length, peers: peers.slice(0, MAX_LISTED) };
+      });
+      if (groups.length > 1) {
+        const total = new Set(stock.et.flatMap(theme => day.stocks.filter(item => item.c !== current.code && (item.et || []).includes(theme)).map(item => item.c))).size;
+        line('同题材', total ? `按新闻事件题材，合计${total}家` : '按新闻事件题材，当天都是独苗');
+        for (const group of groups) line(`· ${group.theme}`, peerText(group.count, group.peers));
+      } else {
+        line('同题材', `${groups[0].theme} ${peerText(groups[0].count, groups[0].peers)}`);
+      }
+    }
+    brokenLine();
+  }
+
   async function renderEventThemes(box, current) {
     if (!current?.date || !current?.code) return;
     const data = await loadCalendarMonth(current.date.slice(0, 7));
