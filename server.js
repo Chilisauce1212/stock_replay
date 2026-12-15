@@ -70,6 +70,70 @@ app.use((req, res, next) => {
     expected = Date.now() + 1000;
   }, 1000).unref();
 }
+// 压缩（2026-12-16 用户要求优化每日复盘跳转）：经隧道从外面看时，几 MB 没压缩的 JSON（复盘文件、连板股票、日 K）很拖。
+//   - 接口：res.send 的 JSON 超过 COMPRESS_MIN 字节、浏览器支持时，在线程池里压缩后再发（brotli 优先，否则 gzip）；
+//     已经自己压缩过的（盘口、新闻日历）不再压。Express 按压缩后的内容算 ETag，没变时照样 304。
+//   - 页面：public 下的 .html / .js / .css 压缩后按修改时间缓存在内存里，带 ETag，浏览器每次问一下、没变就 304。
+const COMPRESS_MIN = 16 * 1024;
+const compressAsync = {
+  br: require('util').promisify(zlib.brotliCompress),
+  gzip: require('util').promisify(zlib.gzip),
+};
+const pickEncoding = req => {
+  const accept = req.get('accept-encoding') || '';
+  return /\bbr\b/.test(accept) ? 'br' : /\bgzip\b/.test(accept) ? 'gzip' : null;
+};
+const compressBody = (encoding, body) => (encoding === 'br'
+  ? compressAsync.br(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+  : compressAsync.gzip(body, { level: 5 }));
+app.use((req, res, next) => {
+  const encoding = pickEncoding(req);
+  if (!encoding || !req.path.startsWith('/api/')) return next();
+  const send = res.send.bind(res);
+  res.send = body => {
+    const type = String(res.get('Content-Type') || '');
+    const isJson = typeof body === 'string' && (type === '' || /json/.test(type));
+    if (!isJson || res.get('Content-Encoding') || Buffer.byteLength(body) < COMPRESS_MIN) return send(body);
+    compressBody(encoding, Buffer.from(body)).then(compressed => {
+      if (!res.get('Content-Type')) res.type('json');
+      res.set('Content-Encoding', encoding);
+      res.append('Vary', 'Accept-Encoding');
+      send(compressed);
+    }, () => send(body));
+    return res;
+  };
+  next();
+});
+const staticCache = new Map(); // 文件 → { etag, raw, br, gzip }
+app.use(async (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  const relative = req.path === '/' ? 'index.html' : decodeURIComponent(req.path).replace(/^\/+/, '');
+  if (!/\.(html|js|css)$/i.test(relative) || relative.includes('..')) return next();
+  const full = path.join(__dirname, 'public', relative);
+  let stat;
+  try { stat = fs.statSync(full); } catch { return next(); }
+  if (!stat.isFile()) return next();
+  try {
+    const etag = `"s${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
+    res.set('Cache-Control', 'no-cache');
+    res.set('ETag', etag);
+    res.set('Vary', 'Accept-Encoding');
+    res.type(path.extname(full));
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    let entry = staticCache.get(full);
+    if (!entry || entry.etag !== etag) {
+      entry = { etag, raw: fs.readFileSync(full) };
+      staticCache.set(full, entry);
+    }
+    const encoding = pickEncoding(req);
+    if (!encoding || entry.raw.length < 1024) return res.end(entry.raw);
+    if (!entry[encoding]) entry[encoding] = await compressBody(encoding, entry.raw);
+    res.set('Content-Encoding', encoding);
+    res.end(entry[encoding]);
+  } catch (error) {
+    next(error);
+  }
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 function readLocalFavorites() {

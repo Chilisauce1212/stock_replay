@@ -731,6 +731,13 @@
     }
     /* 股票名称和总数改为 K 线图底层的水印（updateChartWatermark），不在这一行显示 */
     #codeVal, #totalBoard { display: none !important; }
+    /* 切换股票时图上的加载提示（2026-12-16）：顶部一条进度条 + 左上角文字，旧图变淡 */
+    #chartLoading { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+    #chartLoading::before { content: ""; position: absolute; top: 0; left: 0; height: 3px; width: 35%; background: #f0b90b; animation: chartload 1.1s ease-in-out infinite; }
+    #chartLoading span { position: absolute; top: 10px; left: 12px; padding: 4px 10px; border-radius: 6px; background: rgba(22, 26, 30, .85); color: #c9d1d9; font-size: 13px; }
+    @keyframes chartload { from { left: -35%; } to { left: 100%; } }
+    @media (prefers-reduced-motion: reduce) { #chartLoading::before { animation: none; width: 100%; opacity: .6; } }
+    .chart-loading-dim canvas { opacity: .35; transition: opacity .15s; }
     #chartContainer {
       width: 100%;
       max-width: 100%;
@@ -1111,6 +1118,7 @@
         </section>
       </div>
       <div id="chartContainer">
+        <div id="chartLoading" hidden><span id="chartLoadingText">加载中…</span></div>
         <button id="reviewWheelToggle" type="button" hidden aria-expanded="false" aria-controls="reviewStockWheel" onclick="toggleReviewWheel()">选择股票</button>
         <div id="reviewStockWheel" hidden>
           <div class="review-wheel-heading">
@@ -2731,22 +2739,58 @@
     return isDailyReviewSource() && String(date) < '2025-06-01' ? 3 : 5; // 和 news-theme-table.js 的 NEWS_V2_FROM 一致
   }
 
+  // 预取（2026-12-16 用户要求优化跳转）：看当前这只时，先把下一只的日 K 和新闻取回来；切过去时直接用。
+  // 按地址缓存（不含时间戳），2 分钟内有效；失败的不缓存
+  const PREFETCH_TTL_MS = 120_000;
+  const prefetchCache = new Map(); // 地址 → { time, promise }
+  function cachedJson(url, timeoutMs) {
+    const hit = prefetchCache.get(url);
+    if (hit && Date.now() - hit.time < PREFETCH_TTL_MS) return hit.promise;
+    const promise = fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) })
+      .then(async response => {
+        const result = await response.json();
+        if (!response.ok) throw Object.assign(new Error(result.msg || `HTTP ${response.status}`), { result });
+        return result;
+      });
+    prefetchCache.set(url, { time: Date.now(), promise });
+    promise.catch(() => { if (prefetchCache.get(url)?.promise === promise) prefetchCache.delete(url); });
+    while (prefetchCache.size > 40) prefetchCache.delete(prefetchCache.keys().next().value);
+    return promise;
+  }
+  const klineUrl = caseItem => `/api/kline?code=${encodeURIComponent(caseItem.code)}&cutoffDate=${encodeURIComponent(caseItem.date)}`;
+  function newsUrl(caseItem) {
+    // 今日候选里的一字板二板（二进三）只看首板当天及之前的新闻（2026-12-09 用户要求）
+    const newsDate = caseItem.boardCount >= 2 && caseItem.firstBoardDate ? caseItem.firstBoardDate : caseItem.date;
+    return `/api/news?code=${encodeURIComponent(caseItem.code)}&date=${encodeURIComponent(newsDate)}&days=${newsTradingDays(newsDate)}`;
+  }
+  function prefetchNextCase() {
+    const next = shuffledCases?.[casePosition + 1];
+    if (!next?.code || !next?.date) return;
+    const run = () => {
+      cachedJson(klineUrl(next), KLINE_TIMEOUT_MS).catch(() => {});
+      cachedJson(newsUrl(next), 30000).catch(() => {});
+      if (typeof loadCalendarMonth === 'function') loadCalendarMonth(next.date.slice(0, 7));
+    };
+    if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 2000 }); else setTimeout(run, 500);
+  }
+  function showChartLoading(text) {
+    document.getElementById('chartLoadingText').textContent = text;
+    document.getElementById('chartLoading').hidden = false;
+    document.getElementById('chartContainer').classList.add('chart-loading-dim');
+  }
+  function hideChartLoading() {
+    document.getElementById('chartLoading').hidden = true;
+    document.getElementById('chartContainer').classList.remove('chart-loading-dim');
+  }
+
   function loadCurrentNews(caseItem) {
     if (currentNewsAbortController) currentNewsAbortController.abort();
     const controller = new AbortController();
     currentNewsAbortController = controller;
     const timeoutId = setTimeout(() => controller.abort(), 30000);
-    // 今日候选里的一字板二板（二进三）只看首板当天及之前的新闻（2026-12-09 用户要求）
-    const newsDate = caseItem.boardCount >= 2 && caseItem.firstBoardDate ? caseItem.firstBoardDate : caseItem.date;
-    fetch(`/api/news?code=${encodeURIComponent(caseItem.code)}&date=${encodeURIComponent(newsDate)}&days=${newsTradingDays(newsDate)}&ts=${Date.now()}`, {
-      cache: 'no-store',
-      signal: controller.signal,
-    })
-      .then(async response => {
-        const result = await response.json();
-        if (!response.ok || result.status_code !== 0) {
-          throw new Error(result.msg || `HTTP ${response.status}`);
-        }
+    cachedJson(newsUrl(caseItem), 30000)
+      .then(result => {
+        if (result.status_code !== 0) throw new Error(result.msg || '新闻获取失败');
         return result;
       })
       .then(result => {
@@ -2765,7 +2809,7 @@
         if (activeCase !== caseItem) return;
         currentNews = [];
         currentNewsLoading = false;
-        currentNewsError = error.name === 'AbortError'
+        currentNewsError = error.name === 'AbortError' || error.name === 'TimeoutError'
           ? '请求超时，请检查代理和服务是否正常运行'
           : error.message;
         updateNewsDisplay();
@@ -4451,13 +4495,16 @@
 
     // 20 秒没返回就停下来让用户重试（2026-12-12：经公网隧道偶尔几分钟没有回应，页面一直卡着像死机）
     klineRetryCase = null;
-    fetch(`/api/kline?code=${encodeURIComponent(activeCase.code)}&cutoffDate=${encodeURIComponent(activeCase.date)}`, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(KLINE_TIMEOUT_MS),
-    })
-      .then(res => res.json())
+    showChartLoading(`正在加载 ${requestedCase.stockName || requestedCase.code} 的 K 线…`);
+    cachedJson(klineUrl(requestedCase), KLINE_TIMEOUT_MS)
+      .catch(error => {
+        if (error.result) return error.result; // 服务端返回了错误内容，照旧按 status_code 处理
+        throw error;
+      })
       .then(res => {
         if (activeCase !== requestedCase) return; // 等的时候已经换了别的票，旧结果不要覆盖
+        hideChartLoading();
+        prefetchNextCase();
         if (res.status_code !== 0 || !res.data.length) {
           skipUnavailableCase(requestedCase, '行情源没有返回 K 线数据');
           return;
@@ -4496,6 +4543,7 @@
       })
       .catch(error => {
         if (activeCase !== requestedCase) return;
+        hideChartLoading();
         if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
           // 超时不跳过：留在这只票，按钮变「重试」
           klineRetryCase = requestedCase;
