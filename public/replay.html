@@ -1131,6 +1131,7 @@
       <span id="intradayDay"></span>
       <label title="成交分布（volume profile）：这一天每个价位成交了多少，画在分时图右侧。红＝主动买，绿＝主动卖，灰＝中性（含集合竞价）；黄框是成交最多的价位。买卖方向是通达信逐笔自带的"><input id="intradayProfileEnabled" type="checkbox" checked onchange="toggleIntradayProfile()">成交分布</label>
       <label title="显示 9:15–9:25 开盘集合竞价：分时图画出匹配价的走势（半透明背景），回放从 9:15 开始，盘口显示匹配价和未匹配量；关掉后不画竞价，回放从 9:30 开始（9:25 开盘那笔已放出）"><input type="checkbox" id="intradayAuctionEnabled" onchange="toggleIntradayAuction()">竞价阶段</label>
+      <label title="买入之后，从买入那天起的每一天分时都画一条成本价线（买入价，不复权，和分时同一口径）。分时回放里点的买入也算"><input type="checkbox" id="intradayCostEnabled" onchange="toggleIntradayCost()">成本价</label>
       <span class="intraday-spacer"></span>
       <button type="button" id="intradayReplayThis" title="从开盘重新回放正在看的这一天（已经揭晓的 K 线），不会揭晓新的 K 线；可以在回放中标记买卖点" onclick="startIntradayReplay(intradayView?.date)">回放这天</button>
       <button type="button" id="intradayReplayStart" title="分时回放：一分钟一分钟地放下一根还没揭晓的日 K 的分时走势，后面的走势不显示；可以在回放中标记卖点。放完或点「结束回放」后，这根日 K 才在主图上揭晓（相当于一次「快进」）" onclick="startIntradayReplay()">回放下一天</button>
@@ -4566,6 +4567,7 @@
           trade = {
             buyDate: res.buyDate,
             buyPrice: res.buyChartPrice,
+            buyRawPrice: res.buyPrice,
             sellDate: res.sellDate,
             sellPrice: res.sellChartPrice,
             pnlPct: res.pnlPct,
@@ -4762,6 +4764,44 @@
   { const box = document.getElementById('intradayAuctionEnabled'); if (box) box.checked = intradayAuctionEnabled; }
   const isAuctionTime = time => time < 92500 || (time >= 145700 && time < 150000);
 
+  // 成本价线（2026-12-15 用户要求）：买入之后看分时时，画出买入价。默认打开，记在浏览器里
+  const INTRADAY_COST_STORAGE_KEY = 'kline-intraday-cost:v1';
+  let intradayCostEnabled = true;
+  try { intradayCostEnabled = localStorage.getItem(INTRADAY_COST_STORAGE_KEY) !== 'off'; } catch { intradayCostEnabled = true; }
+  { const box = document.getElementById('intradayCostEnabled'); if (box) box.checked = intradayCostEnabled; }
+  let intradayCostLine = null;
+
+  // 这一天分时上的成本价（不复权）：分时回放里点过买入、且买入日不晚于这天的，用那笔的价格；
+  // 否则日 K 上买入过（activeTrade）、买入日不晚于这天的，用买入的真实价，没有真实价时按这天分时和日 K 的收盘价比例把图上价格换回来
+  function intradayCostPrice(date, data, klineClose) {
+    const replayBuy = intradayTrade().buy;
+    if (replayBuy && replayBuy.date <= date) return Number(replayBuy.price);
+    if (!activeTrade || !activeTrade.buyDate || activeTrade.buyDate > date) return null;
+    if (Number(activeTrade.buyRawPrice) > 0) return Number(activeTrade.buyRawPrice);
+    const chartPrice = Number(activeTrade.buyPrice);
+    if (!(chartPrice > 0)) return null;
+    return klineClose > 0 && data?.close > 0 ? Math.round(chartPrice * data.close / klineClose * 100) / 100 : chartPrice;
+  }
+
+  function updateIntradayCostLine() {
+    if (intradayCostLine) {
+      try { intradaySeries.price.removePriceLine(intradayCostLine); } catch { /* 已不在 */ }
+      intradayCostLine = null;
+    }
+    const view = intradayView;
+    if (!intradayCostEnabled || !view?.data || !intradaySeries) return;
+    const cost = intradayCostPrice(view.date, view.data, view.klineClose);
+    if (!(cost > 0)) return;
+    intradayCostLine = intradaySeries.price.createPriceLine({ price: cost, color: '#f0b90b', lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title: '成本' });
+  }
+
+  function toggleIntradayCost() {
+    intradayCostEnabled = document.getElementById('intradayCostEnabled').checked;
+    try { localStorage.setItem(INTRADAY_COST_STORAGE_KEY, intradayCostEnabled ? 'on' : 'off'); } catch { /* 只在本次生效 */ }
+    const view = intradayView;
+    if (view?.data) renderIntraday(view.date, view.data, intradayReplay ? intradayReplay.index : undefined);
+  }
+
   // 关掉竞价阶段时回放从哪一帧开始：9:30 连续竞价开始（2026-12-06 用户定），9:25 开盘那笔和之前的帧都已放出
   function intradayOpenCursor(data) {
     if (intradayAuctionEnabled || !data?.frames) return 0;
@@ -4955,10 +4995,12 @@
     const limitDown = Math.round(previousClose * (1 - ratio) * 100 + 1e-6) / 100;
     // 回放时价格刻度固定为跌停到涨停，不随当天的最高最低变，否则刻度范围本身就泄露了后面的走势
     const auctionPrices = intradayAuctionEnabled && data.auctionRows ? openingAuctionLine(data).map(item => item[1] / 1000) : [];
+    const costPrice = intradayCostEnabled ? intradayCostPrice(date, data, klineClose) : null;
     const range = intradayReplay
-      ? Math.max(limitUp - previousClose, previousClose - limitDown) * 1.04
+      ? Math.max(limitUp - previousClose, previousClose - limitDown, costPrice > 0 ? Math.abs(costPrice - previousClose) : 0) * 1.04
       : Math.max(data.high - previousClose, previousClose - data.low, previousClose * 0.02,
-        ...auctionPrices.map(price => Math.abs(price - previousClose))) * 1.06;
+        ...auctionPrices.map(price => Math.abs(price - previousClose)),
+        costPrice > 0 ? Math.abs(costPrice - previousClose) : 0) * 1.06;
     const [year, month, day] = date.split('-').map(Number);
     const slots = data.minutes.map(minute => {
       const [hour, min] = minute.time.split(':').map(Number);
@@ -4972,7 +5014,7 @@
         return { time: minute, start: Date.UTC(year, month - 1, day, 9, 15 + offset) / 1000 };
       })
       : [];
-    intradayView = { date, data, previousClose, range, slots, auctionSlots, auctionLine, byTime: new Map(), cumulative: new Map(), adjusted: Math.abs(data.close - klineClose) > 0.011 };
+    intradayView = { date, data, klineClose, previousClose, range, slots, auctionSlots, auctionLine, byTime: new Map(), cumulative: new Map(), adjusted: Math.abs(data.close - klineClose) > 0.011 };
     if (data.ticks && data.clocks) {
       // 盘口帧有真实的时分秒
       intradayView.tickClock = data.clocks;
@@ -5000,6 +5042,7 @@
     addLine(previousClose, '#818998', '');
     addLine(limitUp, '#ff3333', '涨停');
     addLine(limitDown, '#00b050', '跌停');
+    updateIntradayCostLine();
     drawIntradaySeries();
     intradayChart.timeScale().fitContent();
     scheduleIntradayProfile();
@@ -5510,6 +5553,7 @@
     trade[kind] = { date: replay.date, time: intradayView.tickClock[position], price: tick[1], pointTime: intradayView.slotStart.get(minute) + 45 };
     intradayTrades.set(intradayCaseKey(), trade);
     replay.made.push(kind);
+    if (kind === 'buy') updateIntradayCostLine();
     drawIntradaySeries();
     updateIntradayReplayBar();
   }
