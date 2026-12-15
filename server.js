@@ -1314,6 +1314,45 @@ const readNewsCalendarFile = async name => {
   return readJson(`news-calendar/${name}.json`);
 };
 
+// 月份数据和题材索引很大（一个月 3–8 MB），经隧道从外面看时下载很慢（2026-12-15 用户反馈跳日期迟滞）：
+// 本地文件按「大小 + 修改时间」做 ETag，浏览器每次来问一下、没变就 304 用缓存；要下载时压缩后发（brotli，不支持就 gzip），
+// 压缩结果按 ETag 缓存在内存里（最多 NEWS_CALENDAR_CACHE_MAX 份）。没有本地文件（线上读 R2）时照旧整份发、不缓存
+const NEWS_CALENDAR_CACHE_MAX = 8;
+const newsCalendarCache = new Map(); // name → { etag, raw, br, gzip }
+const zlibAsync = { br: require('util').promisify(zlib.brotliCompress), gzip: require('util').promisify(zlib.gzip) };
+async function sendNewsCalendarFile(req, res, name) {
+  const local = path.join(REPORTS_DIR, '新闻日历', `${name}.json`);
+  if (!fs.existsSync(local)) {
+    const data = await readNewsCalendarFile(name);
+    res.set('Cache-Control', 'no-store');
+    return res.json({ status_code: 0, data });
+  }
+  const stat = fs.statSync(local);
+  const etag = `"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
+  res.set('Cache-Control', 'no-cache');
+  res.set('ETag', etag);
+  res.set('Vary', 'Accept-Encoding');
+  if (req.get('if-none-match') === etag) return res.status(304).end();
+  let entry = newsCalendarCache.get(name);
+  if (!entry || entry.etag !== etag) {
+    entry = { etag, raw: Buffer.from(`{"status_code":0,"data":${fs.readFileSync(local, 'utf8').trim()}}`) };
+    newsCalendarCache.delete(name);
+    newsCalendarCache.set(name, entry);
+    while (newsCalendarCache.size > NEWS_CALENDAR_CACHE_MAX) newsCalendarCache.delete(newsCalendarCache.keys().next().value);
+  }
+  const accept = req.get('accept-encoding') || '';
+  const encoding = /\bbr\b/.test(accept) ? 'br' : /\bgzip\b/.test(accept) ? 'gzip' : null;
+  res.type('json');
+  if (!encoding) return res.send(entry.raw);
+  if (!entry[encoding]) {
+    entry[encoding] = encoding === 'br'
+      ? await zlibAsync.br(entry.raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
+      : await zlibAsync.gzip(entry.raw, { level: 6 });
+  }
+  res.set('Content-Encoding', encoding);
+  res.send(entry[encoding]);
+}
+
 app.get('/api/news-calendar', async (req, res) => {
   try {
     const { months } = await readNewsCalendarFile('index');
@@ -1327,9 +1366,7 @@ app.get('/api/news-calendar', async (req, res) => {
 // 事件题材索引：每个题材每天的家数、分层和最高板（news-calendar.js 生成的 themes.json）
 app.get('/api/news-calendar-themes', async (req, res) => {
   try {
-    const data = await readNewsCalendarFile('themes');
-    res.set('Cache-Control', 'no-store');
-    res.json({ status_code: 0, data });
+    await sendNewsCalendarFile(req, res, 'themes');
   } catch (error) {
     res.status(500).json({ status_code: -1, msg: `读取题材索引失败: ${error.message}` });
   }
@@ -1338,9 +1375,7 @@ app.get('/api/news-calendar-themes', async (req, res) => {
 app.get('/api/news-calendar/:month', async (req, res) => {
   if (!/^\d{4}-\d{2}$/.test(req.params.month)) return res.status(400).json({ status_code: -1, msg: '月份格式无效' });
   try {
-    const data = await readNewsCalendarFile(req.params.month);
-    res.set('Cache-Control', 'no-store');
-    res.json({ status_code: 0, data });
+    await sendNewsCalendarFile(req, res, req.params.month);
   } catch (error) {
     res.status(500).json({ status_code: -1, msg: `读取新闻日历失败: ${error.message}` });
   }

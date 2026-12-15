@@ -238,6 +238,17 @@
     #legend .legend-hint { color: var(--muted); font-size: 12px; margin-left: 6px; }
     .news p { margin: 2px 0 0; color: var(--muted); }
     .hint { color: var(--muted); font-size: 13px; padding: 6px 0; }
+    /* 跳到还没加载的月份时的占位（2026-12-15）：顶部进度条 + 列表骨架，旧内容变淡 */
+    #loadBar { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 50; overflow: hidden; pointer-events: none; }
+    #loadBar::before { content: ""; position: absolute; top: 0; bottom: 0; width: 35%; background: #f0b90b; animation: loadbar 1.1s ease-in-out infinite; }
+    @keyframes loadbar { from { left: -35%; } to { left: 100%; } }
+    .loading-month #themes, .loading-month #themePanel, .loading-month #legend { opacity: .35; transition: opacity .15s; pointer-events: none; }
+    .skeleton { display: grid; gap: 8px; padding: 6px 0; }
+    .skeleton i { display: block; height: 40px; border-radius: 6px; background: linear-gradient(90deg, var(--panel) 0%, var(--panel-2) 50%, var(--panel) 100%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
+    .skeleton i:nth-child(3n) { width: 82%; }
+    .skeleton i:nth-child(3n+1) { width: 94%; }
+    @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+    @media (prefers-reduced-motion: reduce) { #loadBar::before, .skeleton i { animation: none; } #loadBar::before { left: 0; width: 100%; opacity: .6; } }
     @media (max-width: 560px) {
       .cell { min-height: 46px; padding: 3px 4px; }
       .cell span { font-size: 11px; white-space: nowrap; }
@@ -286,6 +297,7 @@
     </div>
     <div id="legend" title="彩色是大模型判为重要的类别；灰色是按标题关键词机械分的，没有判断重要性。点击类别只看当天有这类新闻的票，再点一次取消"></div>
     <div id="list"><div class="hint">加载中…</div></div>
+    <div id="loadBar" hidden></div>
   </main>
 
   <script>
@@ -331,12 +343,41 @@
     const evidenceOf = (stock, date) => loaded.get(date.slice(0, 7))?.evidence?.[`${stock.c}|${stock.fd || date}`] || null;
     const hasImportant = stock => stock.v === '强类' || stock.v === '仅弱类';
 
+    const loadingMonths = new Map(); // 月份 → 正在取的 Promise（同一个月并发只取一次）
     async function loadMonth(month) {
       if (loaded.has(month)) return loaded.get(month);
-      const payload = await (await fetch(`/api/news-calendar/${month}`)).json();
-      if (payload.status_code !== 0) throw new Error(payload.msg);
-      loaded.set(month, payload.data);
-      return payload.data;
+      if (!loadingMonths.has(month)) {
+        loadingMonths.set(month, (async () => {
+          const payload = await (await fetch(`/api/news-calendar/${month}`)).json();
+          if (payload.status_code !== 0) throw new Error(payload.msg);
+          loaded.set(month, payload.data);
+          return payload.data;
+        })().finally(() => loadingMonths.delete(month)));
+      }
+      return loadingMonths.get(month);
+    }
+
+    // 空闲时预取相邻的月份，往前往后翻时不用等（只取，不渲染）
+    function prefetchAround(month) {
+      const index = months.indexOf(month);
+      const run = () => {
+        for (const other of [months[index - 1], months[index + 1]]) if (other && !loaded.has(other)) loadMonth(other).catch(() => {});
+      };
+      if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 3000 }); else setTimeout(run, 800);
+    }
+
+    // 跳到还没加载的月份：先换日期、显示骨架和进度条，取到后再渲染
+    function showMonthLoading(date) {
+      el('dateButton').textContent = `${date} ▾`;
+      el('dayHead').innerHTML = `<b>${date}</b><span style="color:var(--muted)">正在加载 ${date.slice(0, 4)} 年 ${Number(date.slice(5, 7))} 月的数据…</span>`;
+      el('list').innerHTML = `<div class="skeleton" aria-label="加载中">${'<i></i>'.repeat(8)}</div>`;
+      el('count').textContent = '';
+      el('loadBar').hidden = false;
+      document.body.classList.add('loading-month');
+    }
+    function hideMonthLoading() {
+      el('loadBar').hidden = true;
+      document.body.classList.remove('loading-month');
     }
 
     function renderCalendar() {
@@ -981,7 +1022,9 @@
       }
     }
 
+    let selectToken = 0;
     async function selectDate(date, { keepTheme = false } = {}) {
+      const token = ++selectToken;
       selectedDate = date;
       panelDate = '';
       if (!keepTheme) {
@@ -989,7 +1032,16 @@
         themeFromSearch = false;
       }
       const month = date.slice(0, 7);
-      await loadMonth(month);
+      if (!loaded.has(month)) {
+        showMonthLoading(date);
+        try {
+          await loadMonth(month);
+        } finally {
+          if (token === selectToken) hideMonthLoading();
+        }
+        if (token !== selectToken) return; // 等的时候又点了别的日期
+      }
+      prefetchAround(month);
       monthIndex = months.indexOf(month);
       renderCalendar();
       renderHead(dayOf(date));
@@ -1012,7 +1064,10 @@
 
     async function viewMonth(index) {
       if (!months[index]) return;
-      await loadMonth(months[index]);
+      if (!loaded.has(months[index])) {
+        el('loadBar').hidden = false;
+        try { await loadMonth(months[index]); } finally { if (!loadingMonths.size) el('loadBar').hidden = true; }
+      }
       monthIndex = index;
       renderCalendar();
     }
