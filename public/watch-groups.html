@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>盯盘分组</title>
+  <style>
+    /* 盯盘分组（2026-12-16）：同花顺自选按板块分组，存成第二天的盯盘计划，经 server.js 转给本机量化服务 quant-api。
+       布局：顶部计划日期和保存，下面依次是提醒、各组、单独、屏蔽 */
+    :root {
+      --bg: #0b0e11; --panel: #161a1e; --panel-2: #1e2329; --line: #2b313a;
+      --text: #cccccc; --muted: #8994a2; --accent: #f0b90b; --ok: #2ebd85; --bad: #f6465d; --link: #5b8def;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body { background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    button, input, select { font: inherit; }
+    main { max-width: 1100px; margin: 0 auto; padding-block: 16px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 14px; }
+    header.top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    header.top h1 { font-size: 18px; margin: 0; color: #fff; }
+    header.top a { color: var(--muted); text-decoration: none; margin-left: auto; }
+    .plan-date { font-size: 16px; color: #fff; }
+    .plan-date b { color: var(--accent); }
+    .meta { color: var(--muted); font-size: 13px; }
+    .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+    .btn:hover { border-color: var(--muted); }
+    .btn.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .notice { border-radius: 8px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); }
+    .notice.warn { border-color: var(--accent); color: #f5d36b; }
+    .notice.bad { border-color: var(--bad); color: #ff8b98; }
+    .notice.good { border-color: var(--ok); color: #7ee2b8; }
+    .notice[hidden] { display: none; }
+    section.box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; min-width: 0; }
+    section.box h2 { font-size: 14px; margin: 0; color: #fff; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    section.box h2 small { color: var(--muted); font-weight: normal; }
+    .groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+    .group-name { background: var(--panel-2); color: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; min-width: 0; flex: 1; }
+    .stock { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line); }
+    .stock:first-of-type { border-top: 0; }
+    .stock .name { color: #fff; }
+    .stock .sub { color: var(--muted); font-size: 12px; }
+    .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); margin-left: 4px; }
+    .tag.new { border-color: var(--accent); color: var(--accent); }
+    .tag.hold { border-color: var(--bad); color: var(--bad); }
+    select.move { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; max-width: 150px; }
+    .empty { color: var(--muted); font-size: 13px; }
+    .tabular { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <h1>盯盘分组</h1>
+    <span class="plan-date" id="planDate">读取计划…</span>
+    <span class="meta tabular" id="planMeta"></span>
+    <a href="/">首页</a>
+  </header>
+  <div class="toolbar">
+    <button class="btn primary" id="saveButton" type="button" disabled>保存计划</button>
+    <button class="btn" id="reloadButton" type="button" title="重新读取同花顺自选、持仓和已保存的计划（没保存的改动会丢掉）">重新读取</button>
+    <button class="btn" id="regroupButton" type="button" title="按每只票首板那天归的新闻事件题材重新分组（屏蔽的不动）">按新闻题材重新分组</button>
+    <span class="meta" id="refreshNote"></span>
+  </div>
+  <div class="notice" id="status" hidden></div>
+  <div class="notice warn" id="missing" hidden></div>
+  <div class="notice warn" id="holdingsWarn" hidden></div>
+  <div class="groups" id="groups"></div>
+  <section class="box" id="singlesBox">
+    <h2>单独盯 <small>不和别的票同组：自己触发买点就买</small></h2>
+    <div id="singles"></div>
+  </section>
+  <section class="box" id="blockedBox">
+    <h2>屏蔽 <small>这一天不买。持仓自动屏蔽（卖出由量化那边照管）；手动屏蔽的可以移回去</small></h2>
+    <div id="blocked"></div>
+  </section>
+  <p class="meta">规则：同一组里只买最先触发买点的那一只，其余当天不买；单独盯的各自触发就买。保存后量化服务按这份计划盯盘，开盘 9:15 推送当天盯哪些票，之后当天的计划锁定，只能临时屏蔽。</p>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  const escapeHtml = text => String(text ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+  const REFRESH_MS = 30_000;
+
+  let planDate = '';      // 量化服务给的计划日期（下一个交易日，或当天）
+  let version = 0;        // 已保存计划的版本，保存时带上防止覆盖
+  let locked = false;     // 当天开盘后锁定，只能临时屏蔽
+  let watch = [];         // 同花顺自选 [{ code, code6, name, added }]
+  let holdings = new Map(); // code6 → { name, balance, available }
+  let holdingsOk = false;
+  let groups = [];        // [{ name, codes: [code] }]
+  let manualBlocked = new Map(); // code → 原因
+  let themeOf = new Map(); // code6 → 首板那天的新闻事件题材
+  let dirty = false;
+  const candidates = (() => { // 今日候选带过来的代码（#codes=600376,000572）
+    const match = /codes=([\d,]+)/.exec(decodeURIComponent(location.hash));
+    return match ? match[1].split(',').filter(code => /^\d{6}$/.test(code)) : [];
+  })();
+
+  const code6 = code => String(code).slice(-6);
+  const nameOf = code => watch.find(item => item.code === code)?.name || holdings.get(code6(code))?.name || code;
+  const isHolding = code => holdings.has(code6(code));
+  const blockedCodes = () => new Set([...watch.map(item => item.code).filter(isHolding), ...manualBlocked.keys()]);
+
+  function showStatus(text, kind = '') {
+    el('status').className = `notice ${kind}`;
+    el('status').textContent = text;
+    el('status').hidden = !text;
+  }
+
+  async function api(path, options = {}) {
+    const response = await fetch(`/api/quant${path}`, { cache: 'no-store', ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
+    let body = {};
+    try { body = await response.json(); } catch { /* 没有内容 */ }
+    return { status: response.status, body };
+  }
+  const listOf = body => (Array.isArray(body) ? body : body.items || body.data || body.watchlist || body.holdings || body.rows || []);
+
+  // 新闻事件题材：取最近一个月的新闻日历，找每只票最近一次出现时的题材（连板票是它首板那天归的）
+  async function loadThemes() {
+    themeOf = new Map();
+    try {
+      const months = (await (await fetch('/api/news-calendar')).json()).months || [];
+      for (const month of months.slice(-2).reverse()) {
+        const data = (await (await fetch(`/api/news-calendar/${month}`)).json()).data;
+        for (const day of [...(data?.days || [])].reverse()) {
+          for (const stock of day.stocks || []) if (!themeOf.has(stock.c) && stock.et?.length) themeOf.set(stock.c, stock.et[0]);
+        }
+      }
+    } catch { /* 题材取不到就不预分组 */ }
+  }
+
+  function autoGroup() {
+    const blocked = blockedCodes();
+    const byTheme = new Map();
+    for (const item of watch) {
+      if (blocked.has(item.code)) continue;
+      const theme = themeOf.get(item.code6);
+      if (!theme) continue;
+      if (!byTheme.has(theme)) byTheme.set(theme, []);
+      byTheme.get(theme).push(item.code);
+    }
+    // 只有一只的题材不成组，放到「单独盯」
+    groups = [...byTheme].filter(([, codes]) => codes.length > 1).map(([name, codes]) => ({ name, codes }));
+  }
+
+  async function loadAll({ keepEdits = false } = {}) {
+    const [planRes, watchRes, holdRes] = await Promise.all([api('/plan'), api('/watchlist'), api('/holdings')]);
+    if (planRes.status >= 400 || watchRes.status >= 400) {
+      throw new Error((planRes.body.msg || watchRes.body.msg || '量化服务没有回应') + '（盯盘分组暂时不能用）');
+    }
+    planDate = planRes.body.date || planRes.body.plan?.date || '';
+    const plan = planRes.body.plan || null;
+    version = Number(plan?.version || 0);
+    locked = Boolean(planRes.body.locked || plan?.locked);
+    watch = listOf(watchRes.body).map(item => ({ code: item.code, code6: item.code6 || code6(item.code), name: item.name || '', added: item.added || '' }));
+    holdingsOk = Boolean(holdRes.body.ok);
+    holdings = new Map(listOf(holdRes.body).filter(item => Number(item.balance) > 0).map(item => [code6(item.code), item]));
+    if (!keepEdits) {
+      manualBlocked = new Map((plan?.blocked || []).filter(item => item.why !== '持仓').map(item => [item.code, item.why || '手动']));
+      if (plan?.groups) {
+        groups = plan.groups.map(group => ({ name: group.name, codes: group.codes.filter(code => watch.some(item => item.code === code)) })).filter(group => group.codes.length);
+      } else {
+        await loadThemes();
+        autoGroup();
+      }
+      dirty = !plan;
+    }
+    render();
+    el('saveButton').disabled = locked;
+    el('refreshNote').textContent = `自选和持仓每 ${REFRESH_MS / 1000} 秒刷新`;
+  }
+
+  // 只刷新自选和持仓，不动分组（新加进自选的出现在「单独盯」，标「新」）
+  async function refreshLive() {
+    try {
+      const [watchRes, holdRes] = await Promise.all([api('/watchlist'), api('/holdings')]);
+      if (watchRes.status < 400 && (listOf(watchRes.body).length || !watch.length)) watch = listOf(watchRes.body).map(item => ({ code: item.code, code6: item.code6 || code6(item.code), name: item.name || '', added: item.added || '' }));
+      if (holdRes.status < 400) {
+        holdingsOk = Boolean(holdRes.body.ok);
+        holdings = new Map(listOf(holdRes.body).filter(item => Number(item.balance) > 0).map(item => [code6(item.code), item]));
+      }
+      render();
+    } catch { /* 下一轮再试 */ }
+  }
+
+  function moveSelect(code, current) {
+    const options = [
+      ['single', '单独盯'],
+      ...groups.map((group, index) => [`g${index}`, `组：${group.name || `第 ${index + 1} 组`}`]),
+      ['new', '新建一组'],
+      ['block', '屏蔽'],
+    ];
+    return `<select class="move" data-code="${escapeHtml(code)}" aria-label="把 ${escapeHtml(nameOf(code))} 移到">${options.map(([value, label]) => `<option value="${value}"${value === current ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select>`;
+  }
+
+  // 锁定后（当天开盘推送之后）只能临时屏蔽 / 取消屏蔽，直接提交给量化服务
+  function lockedButton(code) {
+    if (!locked || isHolding(code)) return '';
+    return manualBlocked.has(code)
+      ? `<button class="btn" type="button" data-unblock="${escapeHtml(code)}">取消屏蔽</button>`
+      : `<button class="btn" type="button" data-block="${escapeHtml(code)}">临时屏蔽</button>`;
+  }
+
+  function stockRow(code, current, extra = '') {
+    const item = watch.find(entry => entry.code === code);
+    const theme = themeOf.get(code6(code));
+    const isNew = item?.added && Date.now() - Date.parse(item.added) < 6 * 3600_000;
+    return `<div class="stock"><div><span class="name">${escapeHtml(nameOf(code))}</span><span class="tag tabular">${escapeHtml(code6(code))}</span>${isNew ? '<span class="tag new">新</span>' : ''}${extra}
+      <div class="sub">${theme ? `新闻题材：${escapeHtml(theme)}` : '没有新闻题材'}</div></div>${current === null ? lockedButton(code) : moveSelect(code, current)}</div>`;
+  }
+
+  function render() {
+    const blocked = blockedCodes();
+    const watchCodes = new Set(watch.map(item => item.code));
+    // 分组里去掉已不在自选或被屏蔽的
+    groups = groups.map(group => ({ ...group, codes: group.codes.filter(code => watchCodes.has(code) && !blocked.has(code)) }));
+    const grouped = new Set(groups.flatMap(group => group.codes));
+    const singles = watch.map(item => item.code).filter(code => !grouped.has(code) && !blocked.has(code));
+
+    el('planDate').innerHTML = planDate
+      ? `给 <b>${Number(planDate.slice(5, 7))} 月 ${Number(planDate.slice(8))} 日（周${WEEK[new Date(`${planDate}T00:00:00Z`).getUTCDay()]}）</b>用的计划${locked ? '（已锁定，只能临时屏蔽）' : ''}`
+      : '计划日期未知';
+    el('planMeta').textContent = `${version ? `已保存第 ${version} 版` : '还没保存过'}${dirty ? '，有改动未保存' : ''}`;
+
+    el('groups').innerHTML = groups.map((group, index) => `<section class="box" data-group="${index}">
+      <h2><input class="group-name" data-group="${index}" value="${escapeHtml(group.name)}" aria-label="组名" ${locked ? 'disabled' : ''}><small>${group.codes.length} 只，只买最先触发的一只</small></h2>
+      ${group.codes.length ? group.codes.map(code => stockRow(code, locked ? null : `g${index}`)).join('') : '<div class="empty">空组，保存时会去掉</div>'}
+    </section>`).join('');
+    el('singles').innerHTML = singles.length ? singles.map(code => stockRow(code, locked ? null : 'single')).join('') : '<div class="empty">没有</div>';
+    const blockedRows = [...blocked].filter(code => watchCodes.has(code) || manualBlocked.has(code)).map(code => {
+      const why = isHolding(code) ? '持仓' : manualBlocked.get(code) || '手动';
+      const tag = `<span class="tag${why === '持仓' ? ' hold' : ''}">${escapeHtml(why)}</span>`;
+      return stockRow(code, why === '持仓' || locked ? null : 'block', tag);
+    });
+    el('blocked').innerHTML = blockedRows.length ? blockedRows.join('') : '<div class="empty">没有</div>';
+
+    const missing = candidates.filter(code => !watch.some(item => item.code6 === code));
+    el('missing').hidden = !missing.length;
+    el('missing').textContent = missing.length ? `今日候选里这些还没加进同花顺自选：${missing.join('、')}（加进去后这里会自动消失）` : '';
+    el('holdingsWarn').hidden = holdingsOk;
+    el('holdingsWarn').textContent = holdingsOk ? '' : '持仓暂时拿不到：已持有的票请手动屏蔽，避免重复买入';
+  }
+
+  function moveTo(code, target) {
+    groups = groups.map(group => ({ ...group, codes: group.codes.filter(item => item !== code) }));
+    manualBlocked.delete(code);
+    if (target === 'block') manualBlocked.set(code, '手动');
+    else if (target === 'new') groups.push({ name: themeOf.get(code6(code)) || `第 ${groups.length + 1} 组`, codes: [code] });
+    else if (target.startsWith('g')) groups[Number(target.slice(1))].codes.push(code);
+    dirty = true;
+    render();
+  }
+
+  document.addEventListener('change', event => {
+    const select = event.target.closest('select.move');
+    if (select) moveTo(select.dataset.code, select.value);
+  });
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('button[data-block], button[data-unblock]');
+    if (!button) return;
+    const code = button.dataset.block || button.dataset.unblock;
+    const blocking = Boolean(button.dataset.block);
+    button.disabled = true;
+    const { status, body } = await api(blocking ? '/plan/block' : '/plan/unblock', { method: 'POST', body: JSON.stringify(blocking ? { code, why: '手动' } : { code }) }).catch(error => ({ status: 0, body: { msg: error.message } }));
+    if (status >= 200 && status < 300 && body.ok !== false) {
+      if (blocking) manualBlocked.set(code, '手动'); else manualBlocked.delete(code);
+      showStatus(`${nameOf(code)} 已${blocking ? '临时屏蔽，今天不买' : '取消屏蔽'}`, 'good');
+    } else {
+      showStatus(`没生效：${body.msg || `HTTP ${status}`}`, 'bad');
+    }
+    render();
+  });
+  document.addEventListener('input', event => {
+    const input = event.target.closest('input.group-name');
+    if (!input) return;
+    groups[Number(input.dataset.group)].name = input.value;
+    dirty = true;
+    el('planMeta').textContent = `${version ? `已保存第 ${version} 版` : '还没保存过'}，有改动未保存`;
+  });
+
+  el('saveButton').addEventListener('click', async () => {
+    const blocked = blockedCodes();
+    const kept = groups.filter(group => group.codes.length);
+    const grouped = new Set(kept.flatMap(group => group.codes));
+    const plan = {
+      date: planDate,
+      baseVersion: version,
+      groups: kept.map((group, index) => ({ name: group.name.trim() || `第 ${index + 1} 组`, codes: group.codes })),
+      singles: watch.map(item => item.code).filter(code => !grouped.has(code) && !blocked.has(code)),
+      blocked: [...blocked].map(code => ({ code, why: isHolding(code) ? '持仓' : manualBlocked.get(code) || '手动' })),
+    };
+    el('saveButton').disabled = true;
+    showStatus('正在保存…');
+    try {
+      const { status, body } = await api('/plan', { method: 'POST', body: JSON.stringify(plan) });
+      if (status === 409) {
+        showStatus('计划在别处被改过了，已重新读取最新的；请再调整后保存', 'bad');
+        await loadAll();
+      } else if (status === 423) {
+        locked = true;
+        showStatus('今天的计划已锁定（开盘推送之后），只能临时屏蔽某只', 'bad');
+        render();
+      } else if (status >= 400 || body.ok === false) {
+        showStatus(`没保存：${body.msg || body.error || `HTTP ${status}`}`, 'bad');
+      } else {
+        version = Number(body.version || body.plan?.version || version + 1);
+        dirty = false;
+        showStatus(`已保存第 ${version} 版，量化服务会按这份计划盯盘`, 'good');
+        render();
+      }
+    } catch (error) {
+      showStatus(`没保存：${error.message}`, 'bad');
+    } finally {
+      el('saveButton').disabled = locked;
+    }
+  });
+  el('reloadButton').addEventListener('click', () => loadAll().then(() => showStatus('')).catch(error => showStatus(error.message, 'bad')));
+  el('regroupButton').addEventListener('click', async () => {
+    await loadThemes();
+    autoGroup();
+    dirty = true;
+    render();
+  });
+  window.addEventListener('beforeunload', event => { if (dirty && !locked) { event.preventDefault(); event.returnValue = ''; } });
+
+  loadAll().catch(error => {
+    showStatus(error.message, 'bad');
+    el('planDate').textContent = '';
+  });
+  setInterval(refreshLive, REFRESH_MS);
+</script>
+</body>
+</html>

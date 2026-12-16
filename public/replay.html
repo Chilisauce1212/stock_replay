@@ -4466,6 +4466,17 @@
           '每日复盘买入股票名称（可直接选择并复制）',
           boughtStockNames.join(' ') || '每日复盘完成，没有点击买入的股票'
         );
+        // 今日候选选完：带去盯盘分组页（2026-12-16），那边标出哪些还没加进同花顺自选
+        const boughtCodes = shuffledCases.filter(item => boughtReviewCaseIds.has(String(item.id))).map(item => item.code).filter(code => /^\d{6}$/.test(code));
+        if (document.getElementById('testCaseFile').value === '今日候选.json' && boughtCodes.length) {
+          const link = document.createElement('a');
+          link.href = `/watch-groups.html#codes=${[...new Set(boughtCodes)].join(',')}`;
+          link.target = '_blank';
+          link.rel = 'noopener';
+          link.textContent = '　→ 去盯盘分组（加进同花顺自选后在那边分组）';
+          link.style.color = '#f0b90b';
+          document.getElementById('testStatus').appendChild(link);
+        }
       } else if (isCustomSource()) {
         // 被跳过的原因（如行情还没有这天的 K 线）要显示出来，不然只看到「结束」不知道为什么（2026-12-07）
         document.getElementById('testStatus').innerText = pendingCaseNotice

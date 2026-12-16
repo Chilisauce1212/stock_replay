@@ -750,6 +750,52 @@ app.get('/api/held-codes', async (req, res) => {
   res.json(heldCache.body);
 });
 
+// 盯盘分组（2026-12-16 用户要求，和本地量化会话约定）：页面 public/watch-groups.html 经这里转发到本机量化服务 quant-api（127.0.0.1:8740）。
+// 计划会驱动真实账户自动买入，所以只放行约定的几个接口；提交类（POST）还要求 Origin / Referer 是本站，防止别的网页借浏览器提交。
+// 这里不放任何 cookie、地址以外的配置；校验、存储、日志都在 quant-api 那边。
+const QUANT_API_PORT = Number(process.env.QUANT_API_PORT || 8740);
+const QUANT_PROXY_ROUTES = new Set(['GET /watchlist', 'GET /holdings', 'GET /plan', 'POST /plan', 'POST /plan/block', 'POST /plan/unblock']);
+app.all(/^\/api\/quant(\/.*)$/, (req, res) => {
+  const route = req.params[0];
+  if (!QUANT_PROXY_ROUTES.has(`${req.method} ${route}`)) return res.status(404).json({ ok: false, msg: '不支持的接口' });
+  if (req.method === 'POST') {
+    const host = req.get('x-forwarded-host') || req.get('host') || '';
+    const from = req.get('origin') || req.get('referer') || '';
+    let fromHost = '';
+    try { fromHost = new URL(from).host; } catch { /* 没有或格式不对 */ }
+    if (!fromHost || fromHost !== host) return res.status(403).json({ ok: false, msg: '只接受本站页面提交' });
+  }
+  const query = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+  const body = req.method === 'POST' ? JSON.stringify(req.body || {}) : null;
+  const upstream = http.request({
+    host: '127.0.0.1',
+    port: QUANT_API_PORT,
+    path: `/api${route}${query}`,
+    method: req.method,
+    timeout: 15000,
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}),
+      // 来源记到 quant-api 的写入日志里
+      'X-Forwarded-For': req.get('x-forwarded-for') || req.socket.remoteAddress || '',
+      'User-Agent': req.get('user-agent') || '',
+    },
+  }, response => {
+    let text = '';
+    response.setEncoding('utf8');
+    response.on('data', chunk => { text += chunk; });
+    response.on('end', () => {
+      res.set('Cache-Control', 'no-store');
+      res.status(response.statusCode || 502).type('json').send(text || '{}');
+    });
+  });
+  upstream.on('timeout', () => upstream.destroy(new Error('量化服务 15 秒没回应')));
+  upstream.on('error', error => {
+    if (!res.headersSent) res.status(502).json({ ok: false, msg: `连不上量化服务（${error.code || error.message}），盯盘分组暂时不能用` });
+  });
+  if (body) upstream.write(body);
+  upstream.end();
+});
+
 // 按名称、拼音首字母或代码搜 A 股（每日复盘自定义模式用）：腾讯证券的联想接口，不要 key；只留沪深北 A 股
 // 返回 [{ code, name, marketCode }]，最多 10 条；名称完全一致的排在最前
 app.get('/api/stock-search', async (req, res) => {
