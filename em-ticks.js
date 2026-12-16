@@ -5,14 +5,17 @@
 // 盘口数据（pankou.js）约 3 秒一帧，看不到每一笔；东财 App 的历史逐笔有成交时间（到秒）、价、量（手）、主动买卖方向、同秒序号。
 // 历史接口只能取最近一个交易日、约次日 8:40 清掉，所以只能从开始跑的那天起每天攒，过去的补不回来。
 //
-// 每个交易日要取的票（用户和量化会话 2026-12-16 定）：当天涨停 ∪ 前一天全部涨停 ∪ 前两天首板，不含北交所：
-//   一进二的买入日 = 前一天首板；买入日炸板时的卖出日 = 前两天首板；连板持有到断板那天 = 前一天涨停。
+// 每个交易日 16:00 起取一轮（用户 2026-12-16 定；新闻的取数和分析仍在 21:00 的每日更新里）：
+//   先把当天的涨停名单取下来（limit-up-list.js 的 updateLimitUpList），再只取一进二、二进三回测涉及的票，不含北交所：
+//   - 一进二买入日：前一天全部首板；二进三买入日：前一天全部二板。当天要买的回测记录 21:00 的每日更新才生成，
+//     16:00 时还没有，所以取它们所在的候选池（回测按规则从这里面挑，能保证都在里面）；
+//   - 一进二、二进三回测里买入日在今天之前、还没卖掉的（没有盈亏、盈亏还是「仍未断板」或卖出日不早于今天），今天可能是卖出日。
 // 取数用 em-ticks.py（东财 SDK，Python）；取完用通达信分笔的全天成交量核对，比例在 0.99–1.01 记为完整。
 // 结果：reports/em-ticks/<日期>/<6位代码>.csv.gz，索引 reports/em-ticks/<日期>/_archive.json（每只：原因、笔数、量、通达信量、是否完整、失败原因）。
 //
 // 用法: node em-ticks.js [--date YYYY-MM-DD] [--codes 600376,000572] [--retry]   取一次（默认取涨停名单里最新的一天）
-//       node em-ticks.js --loop   常驻（autostart 的 stock-ticks）：每 5 分钟看一次，涨停名单更新到当天（21:00 的每日更新）
-//                                 并且过了 21:30 就取当天；早上 8:30 前补前一个交易日没取完的
+//       node em-ticks.js --loop   常驻（autostart 的 stock-ticks）：每 5 分钟看一次；交易日 16:00 起先更新涨停名单再取；
+//                                 没取完整的隔 5 分钟再试（一天最多 3 轮）；早上 8:30 前补前一个交易日没取完的
 //   --retry：已经取过、完整的不再取；没取到或不完整的再取一次（默认也是这样，加了只是让日志说明是重试）
 // 只在「这一天 15:30 到下一个工作日 8:30」之间取，别的时候服务器上已经是另一天的数据了。
 require('dotenv').config({ quiet: true });
@@ -20,14 +23,15 @@ require('dotenv').config({ quiet: true });
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { readLimitUpMonths } = require('./limit-up-list');
+const { readLimitUpMonths, updateLimitUpList } = require('./limit-up-list');
 const { makeTagger, buildDays } = require('./stock-pick');
 
 const ROOT = __dirname;
 const OUT_ROOT = path.join(ROOT, 'reports', 'em-ticks');
 const PYTHON = process.env.PYTHON || 'python';
 const LOOP_MS = 5 * 60_000;
-const START_AFTER = '21:30';
+const START_AFTER = '16:00';
+const HOLDING_LOOKBACK_DAYS = 25; // 往前看这么多个交易日的回测记录找还没卖的
 const MORNING_DEADLINE = '08:30';
 const COMPLETE_MIN = 0.99;
 const COMPLETE_MAX = 1.01;
@@ -70,20 +74,34 @@ function inWindow(date) {
 const marketOf = code => (/^[69]/.test(code) ? 'SH' : 'SZ');
 const isBeijingExchange = code => /^(4|8|92)/.test(code);
 
-// 这一天要取的票和原因：当天涨停、前一天涨停、前两天首板
+// 这一天要取的票和原因：一进二 / 二进三的买入日候选池，加上回测里还没卖掉的
 function targetsOf(date) {
   const { byDay, days } = buildDays(readLimitUpMonths(), makeTagger());
   const index = days.indexOf(date);
-  if (index < 0) throw new Error(`涨停名单里没有 ${date}`);
+  if (index < 1) throw new Error(`涨停名单里没有 ${date} 或它的前一天`);
+  const previous = days[index - 1];
+  const since = days[Math.max(0, index - HOLDING_LOOKBACK_DAYS)];
   const targets = new Map(); // 代码 → 原因列表
   const add = (code, reason) => {
-    if (isBeijingExchange(code)) return;
+    if (!/^\d{6}$/.test(code) || isBeijingExchange(code)) return;
     if (!targets.has(code)) targets.set(code, []);
     if (!targets.get(code).includes(reason)) targets.get(code).push(reason);
   };
-  for (const item of byDay.get(date).values()) add(item.code, '当天涨停');
-  if (index >= 1) for (const item of byDay.get(days[index - 1]).values()) add(item.code, '前一天涨停');
-  if (index >= 2) for (const item of byDay.get(days[index - 2]).values()) if (item.streak === 1) add(item.code, '前两天首板');
+  for (const item of byDay.get(previous).values()) {
+    if (item.streak === 1) add(item.code, '一进二买入日');
+    if (item.streak === 2) add(item.code, '二进三买入日');
+  }
+  const reviewDir = path.join(ROOT, 'daily-review');
+  for (const [pattern, label] of [[/^一进二回测_\d{8}_\d{8}\.json$/, '一进二'], [/^二进三回测_\d{8}_\d{8}\.json$/, '二进三']]) {
+    for (const name of fs.readdirSync(reviewDir).filter(file => pattern.test(file))) {
+      for (const record of Object.values(readJson(path.join(reviewDir, name), {}))) {
+        if (!record?.date || record.date < since || record.date >= previous) continue;
+        const pnl = record.pnl;
+        const open = !pnl || pnl.status_code !== 0 || /仍未断板/.test(pnl.sellReason || '') || (pnl.sellDate || '') >= date;
+        if (open && (!pnl?.buyDate || pnl.buyDate < date)) add(String(record.code), `${label}持有中`);
+      }
+    }
+  }
   return targets;
 }
 
@@ -182,13 +200,21 @@ async function archiveDay(date, { codes = [] } = {}) {
 
 // 常驻：每 5 分钟看一次该不该取
 async function loop() {
-  log(`逐笔归档常驻：每 ${LOOP_MS / 60000} 分钟检查一次；涨停名单更新到当天且过了 ${START_AFTER} 取当天，早上 ${MORNING_DEADLINE} 前补前一天`);
-  const tried = new Map(); // 日期 → 这次进程里试过几轮（没取完的隔一轮再试，最多 3 轮）
+  log(`逐笔归档常驻：每 ${LOOP_MS / 60000} 分钟检查一次；交易日 ${START_AFTER} 起先更新涨停名单，再取一进二、二进三回测涉及的票；早上 ${MORNING_DEADLINE} 前补前一天`);
+  const tried = new Map(); // 日期 → 这次进程里试过几轮（没取完整的隔一轮再试，最多 3 轮）
   for (;;) {
     try {
-      const months = readLimitUpMonths();
-      const latest = Object.values(months).flat().map(item => item.date).sort().at(-1);
-      const ready = latest && inWindow(latest) && (beijingDate() !== latest || beijingClock() >= START_AFTER);
+      const today = beijingDate();
+      const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+      const has = date => Object.values(readLimitUpMonths()).flat().some(item => item.date === date);
+      // 交易日 16:00 以后先把今天的涨停名单取下来（节假日取不到，最新一天就还是前一个交易日）
+      if (weekday >= 1 && weekday <= 5 && beijingClock() >= START_AFTER && !has(today) && (tried.get(`${today}|list`) || 0) < 3) {
+        tried.set(`${today}|list`, (tried.get(`${today}|list`) || 0) + 1);
+        await updateLimitUpList(today).catch(error => log(`更新涨停名单失败：${error.message}`));
+        if (has(today)) log(`涨停名单已更新到 ${today}`);
+      }
+      const latest = Object.values(readLimitUpMonths()).flat().map(item => item.date).sort().at(-1);
+      const ready = latest && inWindow(latest) && (latest !== today || beijingClock() >= START_AFTER);
       const index = latest ? readJson(path.join(OUT_ROOT, latest, '_archive.json'), null) : null;
       const unfinished = !index?.finishedAt || Object.values(index.stocks).some(entry => !entry.complete);
       if (ready && unfinished && (tried.get(latest) || 0) < 3) {
