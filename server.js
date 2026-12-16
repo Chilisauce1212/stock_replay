@@ -754,6 +754,7 @@ app.get('/api/held-codes', async (req, res) => {
 // 计划会驱动真实账户自动买入，所以只放行约定的几个接口；提交类（POST）还要求 Origin / Referer 是本站，防止别的网页借浏览器提交。
 // 这里不放任何 cookie、地址以外的配置；校验、存储、日志都在 quant-api 那边。
 const QUANT_API_PORT = Number(process.env.QUANT_API_PORT || 8740);
+const QUANT_PROXY_DEADLINE_MS = 20_000; // 一个请求最多等这么久，到点一定给浏览器回话
 // status / dashboard（2026-12-16 加）：量化会话做的「盘中状态」页（HTML）和它的数据（JSON），只读。
 // orders/refresh：让交易客户端切一次「当日委托」面板再切回、刷新委托和成交（不下单）；只在量化那边定的安全时段生效，30 秒内一次。
 // logs：量化几个服务的原始日志尾部（只读，服务名和行数由量化那边限制）；里面有持仓、委托价，和状态页一样只靠站点的 basic auth 保护
@@ -784,17 +785,40 @@ app.all(/^\/api\/quant(\/.*)$/, (req, res) => {
     },
   }, response => {
     let text = '';
+    let ended = false;
     response.setEncoding('utf8');
     response.on('data', chunk => { text += chunk; });
     response.on('end', () => {
-      res.set('Cache-Control', 'no-store');
+      ended = true;
       // 内容类型照上游的（dashboard 是网页）；上游没给就当 JSON
-      res.status(response.statusCode || 502).type(response.headers['content-type'] || 'json').send(text || (response.headers['content-type'] ? '' : '{}'));
+      reply(() => res.status(response.statusCode || 502).type(response.headers['content-type'] || 'json').send(text || (response.headers['content-type'] ? '' : '{}')));
     });
+    // 上游回到一半断开（比如 quant-api 重启）：不会有 end，也不一定有 error，要自己回，否则浏览器的请求一直挂着（2026-12-16）
+    const broken = () => { if (!ended) fail('量化服务中途断开'); };
+    response.on('aborted', broken);
+    response.on('error', broken);
+    response.on('close', broken);
   });
+  // 每个请求只回一次；总共最多等 QUANT_PROXY_DEADLINE_MS
+  let replied = false;
+  const reply = send => {
+    if (replied || res.headersSent || res.writableEnded) return;
+    replied = true;
+    clearTimeout(deadline);
+    res.set('Cache-Control', 'no-store');
+    send();
+  };
+  const fail = msg => reply(() => res.status(502).json({ ok: false, msg }));
+  const deadline = setTimeout(() => {
+    fail(`量化服务 ${QUANT_PROXY_DEADLINE_MS / 1000} 秒没回完`);
+    upstream.destroy();
+  }, QUANT_PROXY_DEADLINE_MS);
   upstream.on('timeout', () => upstream.destroy(new Error('量化服务 15 秒没回应')));
-  upstream.on('error', error => {
-    if (!res.headersSent) res.status(502).json({ ok: false, msg: `连不上量化服务（${error.code || error.message}），盯盘分组暂时不能用` });
+  upstream.on('error', error => fail(`连不上量化服务（${error.code || error.message}），暂时不能用`));
+  // 浏览器先走了（关页面、刷新），上游也不用等了
+  res.on('close', () => {
+    clearTimeout(deadline);
+    if (!replied) upstream.destroy();
   });
   if (body) upstream.write(body);
   upstream.end();
