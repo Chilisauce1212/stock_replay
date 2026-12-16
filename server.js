@@ -755,8 +755,9 @@ app.get('/api/held-codes', async (req, res) => {
 // 这里不放任何 cookie、地址以外的配置；校验、存储、日志都在 quant-api 那边。
 const QUANT_API_PORT = Number(process.env.QUANT_API_PORT || 8740);
 // status / dashboard（2026-12-16 加）：量化会话做的「盘中状态」页（HTML）和它的数据（JSON），只读。
-// orders/refresh：让交易客户端切一次「当日委托」面板再切回、刷新委托和成交（不下单）；只在量化那边定的安全时段生效，30 秒内一次
-const QUANT_PROXY_ROUTES = new Set(['GET /watchlist', 'GET /holdings', 'GET /plan', 'POST /plan', 'POST /plan/block', 'POST /plan/unblock', 'GET /status', 'GET /dashboard', 'POST /orders/refresh']);
+// orders/refresh：让交易客户端切一次「当日委托」面板再切回、刷新委托和成交（不下单）；只在量化那边定的安全时段生效，30 秒内一次。
+// logs：量化几个服务的原始日志尾部（只读，服务名和行数由量化那边限制）；里面有持仓、委托价，和状态页一样只靠站点的 basic auth 保护
+const QUANT_PROXY_ROUTES = new Set(['GET /watchlist', 'GET /holdings', 'GET /plan', 'POST /plan', 'POST /plan/block', 'POST /plan/unblock', 'GET /status', 'GET /dashboard', 'POST /orders/refresh', 'GET /logs']);
 app.all(/^\/api\/quant(\/.*)$/, (req, res) => {
   const route = req.params[0];
   if (!QUANT_PROXY_ROUTES.has(`${req.method} ${route}`)) return res.status(404).json({ ok: false, msg: '不支持的接口' });
