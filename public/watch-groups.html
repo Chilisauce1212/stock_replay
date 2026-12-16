@@ -18,7 +18,7 @@
     main { max-width: 1100px; margin: 0 auto; padding-block: 16px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 14px; }
     header.top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     header.top h1 { font-size: 18px; margin: 0; color: #fff; }
-    header.top a { color: var(--muted); text-decoration: none; margin-left: auto; }
+    header.top a { color: var(--muted); text-decoration: none; }
     .plan-date { font-size: 16px; color: #fff; }
     .plan-date b { color: var(--accent); }
     .meta { color: var(--muted); font-size: 13px; }
@@ -48,6 +48,15 @@
     select.move { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; max-width: 150px; }
     .empty { color: var(--muted); font-size: 13px; }
     .tabular { font-variant-numeric: tabular-nums; }
+    /* 读取反馈（2026-12-16 用户反馈「重新读取」没有动静）：读取中列表变淡、按钮转圈；自动刷新时有变化的票短暂高亮 */
+    #groups, #singlesBox, #blockedBox { transition: opacity .2s; }
+    body.reloading #groups, body.reloading #singlesBox, body.reloading #blockedBox { opacity: .35; pointer-events: none; }
+    .btn.busy::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .stock.flash { animation: flash 2.4s ease-out; }
+    @keyframes flash { from { background: rgba(240, 185, 11, .28); } to { background: transparent; } }
+    @media (prefers-reduced-motion: reduce) { .btn.busy::before, .stock.flash { animation: none; } .stock.flash { background: rgba(240, 185, 11, .15); } }
+    #lastUpdate { margin-left: auto; }
   </style>
 </head>
 <body>
@@ -56,13 +65,15 @@
     <h1>盯盘分组</h1>
     <span class="plan-date" id="planDate">读取计划…</span>
     <span class="meta tabular" id="planMeta"></span>
-    <a href="/">首页</a>
+    <a href="/api/quant/dashboard" style="margin-left:auto">盘中状态</a>
+    <a href="/" style="margin-left:12px">首页</a>
   </header>
   <div class="toolbar">
     <button class="btn primary" id="saveButton" type="button" disabled>保存计划</button>
     <button class="btn" id="reloadButton" type="button" title="重新读取同花顺自选、持仓和已保存的计划（没保存的改动会丢掉）">重新读取</button>
     <button class="btn" id="regroupButton" type="button" title="按每只票首板那天归的新闻事件题材重新分组（屏蔽的不动）">按新闻题材重新分组</button>
     <span class="meta" id="refreshNote"></span>
+    <span class="meta tabular" id="lastUpdate"></span>
   </div>
   <div class="notice" id="status" hidden></div>
   <div class="notice warn" id="missing" hidden></div>
@@ -103,6 +114,28 @@
   const nameOf = code => watch.find(item => item.code === code)?.name || holdings.get(code6(code))?.name || code;
   const isHolding = code => holdings.has(code6(code));
   const blockedCodes = () => new Set([...watch.map(item => item.code).filter(isHolding), ...manualBlocked.keys()]);
+
+  const clockNow = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  function markUpdated() {
+    el('lastUpdate').textContent = `上次更新 ${clockNow()}`;
+  }
+  // 自选、持仓的快照，用来比较刷新前后哪些票有变化
+  const snapshot = () => new Map([...watch.map(item => [item.code, `w|${item.name}`]), ...[...holdings].map(([code, item]) => [`h${code}`, `${item.balance}|${item.available}`])]);
+  function flashChanged(before) {
+    const after = snapshot();
+    const changed = new Set();
+    for (const [key, value] of after) if (before.get(key) !== value) changed.add(key.startsWith('h') ? key.slice(1) : key);
+    for (const key of before.keys()) if (!after.has(key)) changed.add(key.startsWith('h') ? key.slice(1) : key);
+    for (const row of document.querySelectorAll('.stock[data-code]')) {
+      const code = row.dataset.code;
+      if (changed.has(code) || changed.has(code.slice(-6))) {
+        row.classList.remove('flash');
+        void row.offsetWidth; // 重新触发动画
+        row.classList.add('flash');
+      }
+    }
+    return changed.size;
+  }
 
   function showStatus(text, kind = '') {
     el('status').className = `notice ${kind}`;
@@ -170,11 +203,13 @@
     }
     render();
     el('saveButton').disabled = locked;
-    el('refreshNote').textContent = `自选和持仓每 ${REFRESH_MS / 1000} 秒刷新`;
+    el('refreshNote').textContent = `自选和持仓每 ${REFRESH_MS / 1000} 秒自动刷新`;
+    markUpdated();
   }
 
   // 只刷新自选和持仓，不动分组（新加进自选的出现在「单独盯」，标「新」）
   async function refreshLive() {
+    const before = snapshot();
     try {
       const [watchRes, holdRes] = await Promise.all([api('/watchlist'), api('/holdings')]);
       if (watchRes.status < 400 && (listOf(watchRes.body).length || !watch.length)) watch = listOf(watchRes.body).map(item => ({ code: item.code, code6: item.code6 || code6(item.code), name: item.name || '', added: item.added || '' }));
@@ -183,7 +218,11 @@
         holdings = new Map(listOf(holdRes.body).filter(item => Number(item.balance) > 0).map(item => [code6(item.code), item]));
       }
       render();
-    } catch { /* 下一轮再试 */ }
+      flashChanged(before);
+      markUpdated();
+    } catch {
+      el('lastUpdate').textContent = `自动刷新失败 ${clockNow()}，30 秒后再试`;
+    }
   }
 
   function moveSelect(code, current) {
@@ -208,7 +247,7 @@
     const item = watch.find(entry => entry.code === code);
     const theme = themeOf.get(code6(code));
     const isNew = item?.added && Date.now() - Date.parse(item.added) < 6 * 3600_000;
-    return `<div class="stock"><div><span class="name">${escapeHtml(nameOf(code))}</span><span class="tag tabular">${escapeHtml(code6(code))}</span>${isNew ? '<span class="tag new">新</span>' : ''}${extra}
+    return `<div class="stock" data-code="${escapeHtml(code)}"><div><span class="name">${escapeHtml(nameOf(code))}</span><span class="tag tabular">${escapeHtml(code6(code))}</span>${isNew ? '<span class="tag new">新</span>' : ''}${extra}
       <div class="sub">${theme ? `新闻题材：${escapeHtml(theme)}` : '没有新闻题材'}</div></div>${current === null ? lockedButton(code) : moveSelect(code, current)}</div>`;
   }
 
@@ -317,7 +356,28 @@
       el('saveButton').disabled = locked;
     }
   });
-  el('reloadButton').addEventListener('click', () => loadAll().then(() => showStatus('')).catch(error => showStatus(error.message, 'bad')));
+  el('reloadButton').addEventListener('click', async () => {
+    const button = el('reloadButton');
+    if (dirty && !locked && !confirm('有改动还没保存，重新读取会丢掉这些改动，继续吗？')) return;
+    const before = snapshot();
+    button.disabled = true;
+    button.classList.add('busy');
+    button.textContent = '读取中…';
+    document.body.classList.add('reloading');
+    showStatus('正在重新读取同花顺自选、持仓和计划…');
+    try {
+      await loadAll();
+      flashChanged(before);
+      showStatus(`已更新 ${clockNow()}，自选 ${watch.length} 只 / 持仓 ${holdings.size} 只${holdingsOk ? '' : '（持仓没拿到）'}`, 'good');
+    } catch (error) {
+      showStatus(`重新读取失败：${error.message}`, 'bad');
+    } finally {
+      button.disabled = false;
+      button.classList.remove('busy');
+      button.textContent = '重新读取';
+      document.body.classList.remove('reloading');
+    }
+  });
   el('regroupButton').addEventListener('click', async () => {
     await loadThemes();
     autoGroup();

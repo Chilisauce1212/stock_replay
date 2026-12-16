@@ -754,7 +754,8 @@ app.get('/api/held-codes', async (req, res) => {
 // 计划会驱动真实账户自动买入，所以只放行约定的几个接口；提交类（POST）还要求 Origin / Referer 是本站，防止别的网页借浏览器提交。
 // 这里不放任何 cookie、地址以外的配置；校验、存储、日志都在 quant-api 那边。
 const QUANT_API_PORT = Number(process.env.QUANT_API_PORT || 8740);
-const QUANT_PROXY_ROUTES = new Set(['GET /watchlist', 'GET /holdings', 'GET /plan', 'POST /plan', 'POST /plan/block', 'POST /plan/unblock']);
+// status / dashboard（2026-12-16 加）：量化会话做的「盘中状态」页（HTML）和它的数据（JSON），只读
+const QUANT_PROXY_ROUTES = new Set(['GET /watchlist', 'GET /holdings', 'GET /plan', 'POST /plan', 'POST /plan/block', 'POST /plan/unblock', 'GET /status', 'GET /dashboard']);
 app.all(/^\/api\/quant(\/.*)$/, (req, res) => {
   const route = req.params[0];
   if (!QUANT_PROXY_ROUTES.has(`${req.method} ${route}`)) return res.status(404).json({ ok: false, msg: '不支持的接口' });
@@ -785,7 +786,8 @@ app.all(/^\/api\/quant(\/.*)$/, (req, res) => {
     response.on('data', chunk => { text += chunk; });
     response.on('end', () => {
       res.set('Cache-Control', 'no-store');
-      res.status(response.statusCode || 502).type('json').send(text || '{}');
+      // 内容类型照上游的（dashboard 是网页）；上游没给就当 JSON
+      res.status(response.statusCode || 502).type(response.headers['content-type'] || 'json').send(text || (response.headers['content-type'] ? '' : '{}'));
     });
   });
   upstream.on('timeout', () => upstream.destroy(new Error('量化服务 15 秒没回应')));
