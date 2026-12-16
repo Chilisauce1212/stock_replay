@@ -991,6 +991,33 @@ app.get('/api/intraday', async (req, res) => {
   }
 });
 
+// 东财逐笔成交（em-ticks.js 每晚归档到 reports/em-ticks/<日期>/<代码>.csv.gz，2026-12-16 起）：分时回放的成交明细用。
+// 返回 { status_code: 0, complete, ratio, rows: [[当天第几秒, 价, 手, 方向 2 主动买 / 1 主动卖 / 其他中性], …] }；没归档 status_code=1
+app.get('/api/em-ticks', (req, res) => {
+  const code = String(req.query.code || '').trim().slice(0, 6);
+  const date = String(req.query.date || '').trim();
+  if (!/^\d{6}$/.test(code) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ status_code: -1, msg: '参数错误' });
+  const dir = path.join(REPORTS_DIR, 'em-ticks', date);
+  const file = path.join(dir, `${code}.csv.gz`);
+  if (!fs.existsSync(file)) return res.json({ status_code: 1, msg: '这天没有逐笔归档' });
+  try {
+    let entry = {};
+    try { entry = (JSON.parse(fs.readFileSync(path.join(dir, '_archive.json'), 'utf8')).stocks || {})[code] || {}; } catch { /* 索引还没写好：当作不确定是否完整 */ }
+    const rows = [];
+    const lines = zlib.gunzipSync(fs.readFileSync(file)).toString('utf8').split('\n');
+    for (let index = 1; index < lines.length; index++) {
+      const [time, price, volume, direction] = lines[index].split(',');
+      if (!time) continue;
+      const [hour, minute, second] = time.split(':').map(Number);
+      rows.push([hour * 3600 + minute * 60 + second, Number(price), Number(volume), Number(direction)]);
+    }
+    res.set('Cache-Control', 'private, max-age=3600');
+    res.json({ status_code: 0, complete: Boolean(entry.complete), ratio: entry.ratio ?? null, rows });
+  } catch (error) {
+    res.status(500).json({ status_code: -1, msg: `读取逐笔失败: ${error.message}` });
+  }
+});
+
 // 盘口回放（pankou.js）：报价簿快照和委托队列。没配置或这天没有数据时 status_code=1，页面退回通达信分笔回放。
 // 一天约 1–3 MB JSON，压缩后发
 app.get('/api/pankou', async (req, res) => {

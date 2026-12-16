@@ -5311,6 +5311,28 @@
     }
     html += `<div class="trades"><div class="tick-row tick-head"><span>时间</span><span>价格</span><span>${intradayShowAmount ? '金额' : '手'}</span></div>`;
     const rows = Math.max(6, Math.floor((panel.clientHeight - (frames ? 330 : 0)) / 17));
+    const emTicks = intradayView.data.emTicks;
+    const clock = replay.cursor > 0 ? intradayView.tickClock?.[replay.cursor - 1] : null;
+    if (emTicks && clock && clock >= '09:25:00') {
+      // 东财逐笔（2026-12-16）：列到回放当前时刻为止的最近几笔，时间到秒，颜色按主动买卖
+      const [hour, minute, second] = clock.split(':').map(Number);
+      const now = hour * 3600 + minute * 60 + (second || 0);
+      let end = emTicks.length;
+      let low = 0;
+      let high = emTicks.length;
+      while (low < high) { const mid = (low + high) >> 1; if (emTicks[mid][0] <= now) low = mid + 1; else high = mid; }
+      end = low;
+      const pad = value => String(value).padStart(2, '0');
+      const hms = sec => `${pad(Math.floor(sec / 3600))}:${pad(Math.floor(sec / 60) % 60)}:${pad(sec % 60)}`;
+      for (let position = end - 1, shown = 0; position >= 0 && shown < rows; position--, shown++) {
+        const [sec, price, volume, direction] = emTicks[position];
+        html += `<div class="tick-row"><span>${hms(sec)}</span><span class="${priceClass(price)}">${price.toFixed(2)}</span><span class="${direction === 2 ? 'up' : direction === 1 ? 'down' : 'neutral'}">${intradayQuantity(volume, price)}</span></div>`;
+      }
+      html += `</div><div class="source">东财逐笔成交（时间到秒，红＝主动买、绿＝主动卖）${intradayView.data.emComplete ? '' : '；这天的逐笔可能不完整'}；${frames ? '盘口快照约 3 秒一帧' : ''}</div>`;
+      panel.innerHTML = html;
+      drawIntradayBookPopup();
+      return;
+    }
     let shown = 0;
     const auctionRows = intradayView.data.auctionRows;
     const openCursor = intradayOpenCursor(intradayView.data); // 关了竞价阶段时，开盘前的匹配记录也不列
@@ -5839,6 +5861,13 @@
       // 盘口取不到就用分笔
     }
     if (!data) data = await loadIntradayData(code, date, index, status, true);
+    // 东财逐笔（2026-12-16 起每晚归档，em-ticks.js）：有就在成交明细里按秒列真实的每一笔
+    try {
+      const em = await (await fetch(`/api/em-ticks?code=${encodeURIComponent(code)}&date=${encodeURIComponent(date)}`)).json();
+      if (em.status_code === 0 && em.rows?.length) data = { ...data, emTicks: em.rows, emComplete: em.complete };
+    } catch {
+      // 没有逐笔就照旧
+    }
     intradayCache.set(key, data);
     return data;
   }

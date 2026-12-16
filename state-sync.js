@@ -24,6 +24,8 @@ const EXCLUDE = [/^reports\/(daily-update|watch)-.*\.log$/, /^reports\/ths-login
 // 2026-12-07 加：分时、盘口缓存（各机器按需自己下载，盘口缓存几百 MB）和回测明细不同步。
 // 当天它们被一起上传，家宽直连 R2 只有约 200 KB/s，「上传共享状态」挂了一个多小时
 EXCLUDE.push(/^reports\/(intraday|pankou)-cache\//, /^reports\/buy-rule-backtest\.json$/);
+// 2026-12-16 加：东财逐笔归档（em-ticks.js，每天约 100 MB）只在笔记本上，不同步
+EXCLUDE.push(/^reports\/em-ticks\//);
 const CHUNK_MIN_BYTES = 8 * 1048576;
 const CHUNK_ENTRIES = 2000;
 const CONCURRENCY = 6;
