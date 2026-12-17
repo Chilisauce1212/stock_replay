@@ -203,6 +203,8 @@
     }
     details.stock > summary::-webkit-details-marker { display: none; }
     .name { color: #eaecef; font-weight: 600; }
+    a.name { text-decoration: none; cursor: pointer; }
+    a.name:hover, a.name:focus-visible { text-decoration: underline; color: var(--accent); }
     .time { color: var(--muted); font-variant-numeric: tabular-nums; }
     mark.hit { background: rgba(240, 185, 11, 0.38); color: inherit; border-radius: 2px; padding: 0 1px; }
     .search-hit { flex-basis: 100%; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -851,6 +853,9 @@
       return stock.et.map(theme => `<span class="tag event${theme === activeTheme ? ' ev' : ''}">${escapeHtml(theme)}</span>`).join('');
     }
 
+    // 复盘页自定义模式的地址：这只票的首板日（连板票用 fd）（2026-12-17 用户要求，点股票名称新开一页看日 K）
+    const replayLink = (stock, date) => `/replay.html?custom=${encodeURIComponent(stock.c)}&date=${encodeURIComponent(stock.fd || date)}&name=${encodeURIComponent(stock.n || '')}`;
+
     function stockRow(stock, date) {
       const verdict = stock.v === '强类' ? '<span class="tag strong">强类</span>'
         : stock.v === '仅弱类' ? '<span class="tag weak">仅弱类</span>'
@@ -859,7 +864,7 @@
       const time = stock.tm ? escapeHtml(stock.tm.replace('~', '约 ')) : '--:--';
       return `<details class="stock" data-code="${stock.c}" data-date="${date}">
         <summary>
-          <span class="name">${escapeHtml(stock.n)}</span>
+          <a class="name" href="${replayLink(stock, date)}" target="_blank" rel="noopener" title="新开一页，在复盘页（自定义）看首板日 ${stock.fd || date} 的日 K">${escapeHtml(stock.n)}</a>
           <span class="time" title="${stock.tm.startsWith('~') ? '逐笔里第一次到涨停价的时间，不一定封住' : '首次涨停时间'}">${time}</span>
           ${stock.s > 1 ? `<span class="tag">${stock.s}板</span>` : ''}
           ${verdict}
@@ -1149,6 +1154,13 @@
       if (!target) return;
       panelDate = target.dataset.d;
       renderThemePanel();
+    });
+    // 点名称：新开复盘页，不展开这一行（链接在 summary 里，默认会同时展开）
+    el('list').addEventListener('click', event => {
+      const link = event.target.closest('a.name');
+      if (!link) return;
+      event.preventDefault();
+      window.open(link.href, '_blank', 'noopener');
     });
     el('list').addEventListener('toggle', event => {
       if (event.target.matches('details.stock') && event.target.open) {

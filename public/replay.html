@@ -6095,6 +6095,15 @@
     initChart();
     loadFilesForSource();
     updateSourceMode();
+    // 从别的页面直接打开某只票某一天（2026-12-17，新闻日历点股票名称用）：replay.html?custom=代码&date=YYYY-MM-DD&name=名称，按自定义模式回放
+    const deepLink = new URLSearchParams(location.search);
+    if (/^\d{6}$/.test(deepLink.get('custom') || '') && /^\d{4}-\d{2}-\d{2}$/.test(deepLink.get('date') || '')) {
+      document.getElementById('dataSource').value = 'custom';
+      switchDataSource();
+      document.getElementById('customCode').value = `${deepLink.get('custom')} ${deepLink.get('name') || ''}`.trim();
+      selectCustomDate(deepLink.get('date'));
+      startCustomCase();
+    }
     fetch('/api/favorites')
       .then(res => res.json())
       .then(res => {
