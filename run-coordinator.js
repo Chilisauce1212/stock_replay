@@ -16,6 +16,9 @@
 //   检查：--watchdog 只看今天的运行标记，没人在跑（没有标记或心跳停了）就推 Bark，不接手（阿里云 21:15 用）
 //   维护：--sync-up 只把本机状态传到 R2；--sync-down 只从 R2 拉共享状态（另一台更新时才拉，--force 强制拉）
 //   测试：--test-command "sleep 30" 用这条命令代替 daily-update，配 --status-prefix run-status-test/ 不影响正式标记
+//   人工修复：--mark-fixed --note "补跑了自由流通市值" [--date YYYY-MM-DD]（2026-12-18 加）：手动补完失败的步骤后，把那天已 done 的标记
+//     改成 exitCode 0（原退出码记在 originalExitCode，另记 fixedAt、fixedBy、fixedNote），备机就不会再接手整套重跑。
+//     只改 state=done 的标记；补完后记得先 --sync-up，让备机拿到最新数据
 require('dotenv').config({ quiet: true });
 
 const fs = require('fs');
@@ -39,13 +42,16 @@ for (let index = 2; index < process.argv.length; index++) {
   else if (argument === '--sync-down') options.syncDown = true;
   else if (argument === '--force') options.force = true;
   else if (argument === '--watchdog') options.watchdog = true;
+  else if (argument === '--mark-fixed') options.markFixed = true;
+  else if (argument === '--note') options.note = process.argv[++index];
+  else if (argument === '--date') options.date = process.argv[++index];
   else if (argument === '--test-command') options.testCommand = process.argv[++index];
   else if (argument === '--status-prefix') options.statusPrefix = process.argv[++index];
   else if (argument === '--heartbeat-seconds') options.heartbeatSeconds = Number(process.argv[++index]);
   else if (argument === '--poll-seconds') options.pollSeconds = Number(process.argv[++index]);
   else throw new Error(`未知参数: ${argument}`);
 }
-if (!options.syncUp && !options.syncDown && !options.watchdog && !['primary', 'fallback'].includes(options.role)) throw new Error('--role 必须是 primary 或 fallback');
+if (!options.syncUp && !options.syncDown && !options.watchdog && !options.markFixed && !['primary', 'fallback'].includes(options.role)) throw new Error('--role 必须是 primary 或 fallback');
 if (!r2Client) throw new Error('R2 未配置，主备协调要用 R2');
 
 
@@ -300,15 +306,33 @@ async function syncUp() {
   log(`上传用时 ${Math.round((Date.now() - started) / 1000)} 秒`);
 }
 
+// 手动补完失败步骤后标记为已修复（见文件头「人工修复」）
+async function markFixed(key, tradeDate) {
+  if (!options.note) throw new Error('--mark-fixed 要带 --note 说明补了什么');
+  const current = await getStatus(key);
+  if (!current) throw new Error(`${tradeDate} 没有运行标记`);
+  const { value, etag } = current;
+  if (value.state !== 'done') throw new Error(`${tradeDate} 的标记是 ${value.state}，只能修复已跑完（done）的`);
+  if (value.exitCode === 0) {
+    log(`${tradeDate} 已经是成功（退出码 0），不用改`);
+    return 0;
+  }
+  const fixed = { ...value, exitCode: 0, originalExitCode: value.exitCode, fixedAt: now(), fixedBy: options.host, fixedNote: options.note };
+  const done = await putStatus(key, fixed, etag);
+  log(done ? `${tradeDate} 已标为人工修复：原退出码 ${value.exitCode} → 0（${options.note}）` : '!!! 标记在这期间被别人改了，没改成，重新看一下');
+  return done ? 0 : 1;
+}
+
 async function main() {
   if (options.syncUp || options.syncDown) {
     if (options.syncDown) await syncDown();
     if (options.syncUp) await syncUp();
     return 0;
   }
-  const { date: tradeDate } = await withRetry('查最近交易日', () => latestClosedTradeDay());
+  const tradeDate = options.date || (await withRetry('查最近交易日', () => latestClosedTradeDay())).date;
   const key = `${options.statusPrefix}${tradeDate}.json`;
   if (options.watchdog) return watchdog(key, tradeDate);
+  if (options.markFixed) return markFixed(key, tradeDate);
   log(`${options.host}（${options.role === 'primary' ? '主' : '备'}）检查 ${tradeDate}`);
   const claimed = await claim(key, tradeDate);
   if (!claimed) return 0;
