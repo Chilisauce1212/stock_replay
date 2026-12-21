@@ -91,7 +91,7 @@
     <h2>屏蔽 <small>这一天不买。持仓自动屏蔽（卖出由量化那边照管）；手动屏蔽的可以移回去</small></h2>
     <div id="blocked"></div>
   </section>
-  <p class="meta">规则：同一组里只买最先触发买点的那一只，其余当天不买；单独盯的各自触发就买。每一步操作都会自动保存，量化服务按这份计划盯盘，开盘 9:15 推送当天盯哪些票，之后当天的计划锁定，只能临时屏蔽。</p>
+  <p class="meta">规则：同一组里只买最先触发买点的那一只，其余当天不买；单独盯的各自触发就买。每一步操作都会自动保存，量化服务按这份计划盯盘，9:15 推送当天盯哪些票，<span id="lockTimeText">9:24</span>（集合竞价出价之前）当天的计划锁定，之后只能临时屏蔽。</p>
 </main>
 <script>
   const el = id => document.getElementById(id);
@@ -101,7 +101,15 @@
   const SAVE_DELAY_MS = 1000;  // 操作后等这么久再存（连续操作只存最后一次）
   const RETRY_MS = 5000;       // 网络或服务出错时隔这么久重试
 
-  let planDate = '';      // 量化服务给的计划日期（下一个交易日，或当天）
+  let planDate = '';
+  let lockTime = '9:24'; // 当天计划锁定的时间，以量化服务 GET /api/plan 的 lock_time 为准
+  function noteLockTime(body) {
+    const value = String(body?.lock_time || '');
+    if (/^\d{1,2}:\d{2}$/.test(value)) {
+      lockTime = value.replace(/^0/, '');
+      el('lockTimeText').textContent = lockTime;
+    }
+  }      // 量化服务给的计划日期（下一个交易日，或当天）
   let version = 0;        // 已保存计划的版本，保存时作为 baseVersion 带上防止覆盖
   let locked = false;     // 当天开盘后锁定，只能临时屏蔽
   let watch = [];         // 同花顺自选 [{ code, code6, name, added }]
@@ -269,12 +277,13 @@
       saveError = `计划在别的页面被改过，已载入第 ${version} 版，你刚才那一步没存上，请再做一次`;
       render();
     } else if (status === 423) {
-      // 已锁定（当天 9:15 推送之后）：不再悄悄切到下一个交易日（2026-12-21 用户 09:17 分组，4 次保存都进了第二天，当天没有计划），
+      // 已锁定（当天 9:24 之后，2026-12-21 起；原来是 9:15）：不再悄悄切到下一个交易日（2026-12-21 用户 09:17 分组，4 次保存都进了第二天，当天没有计划），
       // 醒目提示，用户点按钮确认后才切；切过去时带上现在页面上的分组
       const lockedDate = planDate;
       locked = true;
       saveError = '';
       const fresh = await api('/plan').catch(() => null);
+      noteLockTime(fresh?.body);
       const nextDate = fresh && fresh.status < 400 && fresh.body.date && fresh.body.date !== lockedDate ? fresh.body.date : '';
       offerSwitch(lockedDate, nextDate, fresh?.body?.plan || null);
       render();
@@ -301,7 +310,7 @@
   let switchTarget = null;
   function offerSwitch(lockedDate, nextDate, nextPlan) {
     switchTarget = nextDate ? { date: nextDate, plan: nextPlan } : null;
-    el('switchText').textContent = `${formatDate(lockedDate)}的计划已在 9:15 锁定，你刚才的改动没存上${nextDate ? `。要把现在页面上的分组存成${formatDate(nextDate)}的计划吗？` : '，今天只能临时屏蔽某只'}`;
+    el('switchText').textContent = `${formatDate(lockedDate)}的计划已在 ${lockTime} 锁定，你刚才的改动没存上${nextDate ? `。要把现在页面上的分组存成${formatDate(nextDate)}的计划吗？` : '，今天只能临时屏蔽某只'}`;
     el('switchButton').hidden = !nextDate;
     el('switchButton').textContent = nextDate ? `改成编辑${formatDate(nextDate)}的计划` : '';
     el('switchBox').hidden = false;
@@ -343,6 +352,7 @@
       throw new Error((planRes.body.msg || watchRes.body.msg || '量化服务没有回应') + '（盯盘分组暂时不能用）');
     }
     planDate = planRes.body.date || planRes.body.plan?.date || '';
+    noteLockTime(planRes.body);
     locked = Boolean(planRes.body.locked || planRes.body.plan?.locked);
     watch = toWatch(watchRes.body);
     holdingsOk = Boolean(holdRes.body.ok);
@@ -367,6 +377,12 @@
     try {
       const [watchRes, holdRes, planRes] = await Promise.all([api('/watchlist'), api('/holdings'), api('/plan')]);
       // 服务端计划比页面新（别处改过），页面又没有没存的改动：直接载入
+      // 服务端说现在该编辑的是今天，页面却停在别的日子：没有没存的改动就重新载入今天的（只往今天切，不会悄悄切去下一天）
+      if (planRes.status < 400 && planRes.body.date && planRes.body.date !== planDate && planRes.body.date === beijingToday() && !hasUnsaved() && !saving) {
+        await loadAll();
+        showStatus(`现在编辑的是今天（${formatDate(planDate).trim()}）的计划，已自动重新载入`, 'warn');
+        return;
+      }
       if (planRes.status < 400 && planRes.body.date === planDate && Number(planRes.body.plan?.version || 0) > version && !hasUnsaved() && !saving) {
         applyPlan(planRes.body.plan);
         showStatus(`别的页面保存了第 ${version} 版，已自动载入`, 'warn');
