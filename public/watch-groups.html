@@ -35,7 +35,15 @@
     .notice.good { border-color: var(--ok); color: #7ee2b8; }
     .notice[hidden] { display: none; }
     #todayWarn, #switchBox { font-size: 15px; font-weight: 600; }
+    [hidden] { display: none !important; }
     #switchBox { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    /* 今天已锁定 / 编辑明天 的切换（2026-12-21） */
+    #dayTabs { display: flex; flex-wrap: wrap; gap: 8px; }
+    #dayTabs button { border-radius: 999px; padding: 6px 16px; font-weight: 600; }
+    #dayTabs button[aria-pressed="true"] { background: var(--accent); color: #111; border-color: var(--accent); }
+    .day-badge { display: inline-block; padding: 2px 10px; border-radius: 6px; font-weight: 700; margin-right: 6px; }
+    .day-badge.today { background: var(--bad); color: #fff; }
+    .day-badge.next { background: var(--accent); color: #111; }
     section.box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; min-width: 0; }
     section.box h2 { font-size: 14px; margin: 0; color: #fff; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     section.box h2 small { color: var(--muted); font-weight: normal; }
@@ -71,6 +79,10 @@
     <a href="/api/quant/dashboard" style="margin-left:auto">盘中状态</a>
     <a href="/" style="margin-left:12px">首页</a>
   </header>
+  <div id="dayTabs" hidden role="group" aria-label="看哪一天的计划">
+    <button class="btn" type="button" id="tabToday"></button>
+    <button class="btn" type="button" id="tabNext"></button>
+  </div>
   <div class="toolbar">
     <button class="btn" id="reloadButton" type="button" title="重新读取同花顺自选、持仓和已保存的计划（没存上的改动先存一次）">重新读取</button>
     <button class="btn" id="regroupButton" type="button" title="按每只票首板那天归的新闻事件题材重新分组（屏蔽的不动）">按新闻题材重新分组</button>
@@ -346,8 +358,36 @@
     el('todayWarn').hidden = !lines.length;
   }
 
+  // 看哪一天：auto＝锁定后到 15:00 显示今天、其余时间跟量化服务给的日期；next＝用户点了「编辑明天」
+  let viewChoice = 'auto';
+  let dayWindow = null; // 锁定后到 15:00：{ today, next }，页面上显示切换按钮
+  async function fetchPlan() {
+    const res = await api('/plan');
+    noteLockTime(res.body);
+    const today = beijingToday();
+    const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+    const lockClock = lockTime.padStart(5, '0');
+    dayWindow = null;
+    if (res.status < 400 && res.body.date && res.body.date !== today && weekday >= 1 && weekday <= 5
+      && beijingClock() >= lockClock && beijingClock() < '15:00') {
+      const todayRes = await api(`/plan?date=${today}`);
+      if (todayRes.status < 400 && todayRes.body.date === today && todayRes.body.plan) {
+        dayWindow = { today, next: res.body.date };
+        if (viewChoice !== 'next') return todayRes;
+      }
+    }
+    return res;
+  }
+  function dayLabel(date) {
+    const today = beijingToday();
+    const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10);
+    return date === today ? '今天' : date === tomorrow ? '明天' : '下一个交易日';
+  }
+  el('tabToday').addEventListener('click', () => { if (viewChoice !== 'auto') { viewChoice = 'auto'; loadAll().catch(error => showStatus(error.message, 'bad')); } });
+  el('tabNext').addEventListener('click', () => { if (viewChoice !== 'next') { viewChoice = 'next'; loadAll().catch(error => showStatus(error.message, 'bad')); } });
+
   async function loadAll() {
-    const [planRes, watchRes, holdRes] = await Promise.all([api('/plan'), api('/watchlist'), api('/holdings')]);
+    const [planRes, watchRes, holdRes] = await Promise.all([fetchPlan(), api('/watchlist'), api('/holdings')]);
     if (planRes.status >= 400 || watchRes.status >= 400) {
       throw new Error((planRes.body.msg || watchRes.body.msg || '量化服务没有回应') + '（盯盘分组暂时不能用）');
     }
@@ -375,14 +415,14 @@
     const oldHold = new Set(holdings.keys());
     const oldGroups = groups.map(group => ({ name: group.name, codes: [...group.codes] }));
     try {
-      const [watchRes, holdRes, planRes] = await Promise.all([api('/watchlist'), api('/holdings'), api('/plan')]);
-      // 服务端计划比页面新（别处改过），页面又没有没存的改动：直接载入
-      // 服务端说现在该编辑的是今天，页面却停在别的日子：没有没存的改动就重新载入今天的（只往今天切，不会悄悄切去下一天）
-      if (planRes.status < 400 && planRes.body.date && planRes.body.date !== planDate && planRes.body.date === beijingToday() && !hasUnsaved() && !saving) {
+      const [watchRes, holdRes, planRes] = await Promise.all([api('/watchlist'), api('/holdings'), fetchPlan()]);
+      // 该看的日子变了（锁定后切回今天、15:00 后换到下一个交易日）：没有没存的改动就重新载入并提示
+      if (planRes.status < 400 && planRes.body.date && planRes.body.date !== planDate && !hasUnsaved() && !saving) {
         await loadAll();
-        showStatus(`现在编辑的是今天（${formatDate(planDate).trim()}）的计划，已自动重新载入`, 'warn');
+        showStatus(`现在显示的是${dayLabel(planDate)}（${formatDate(planDate).trim()}）的计划，已自动切换`, 'warn');
         return;
       }
+      if (planRes.status < 400 && planRes.body.date === planDate && Boolean(planRes.body.locked) && !locked) locked = true;
       if (planRes.status < 400 && planRes.body.date === planDate && Number(planRes.body.plan?.version || 0) > version && !hasUnsaved() && !saving) {
         applyPlan(planRes.body.plan);
         showStatus(`别的页面保存了第 ${version} 版，已自动载入`, 'warn');
@@ -448,16 +488,27 @@
     const grouped = new Set(groups.flatMap(group => group.codes));
     const singles = watch.map(item => item.code).filter(code => !grouped.has(code) && !blocked.has(code));
 
-    el('planDate').innerHTML = planDate
-      ? `给 <b>${Number(planDate.slice(5, 7))} 月 ${Number(planDate.slice(8))} 日（周${WEEK[new Date(`${planDate}T00:00:00Z`).getUTCDay()]}）</b>用的计划${locked ? '（已锁定，只能临时屏蔽）' : ''}`
-      : '计划日期未知';
+    const dayText = planDate ? `${Number(planDate.slice(5, 7))} 月 ${Number(planDate.slice(8))} 日（周${WEEK[new Date(`${planDate}T00:00:00Z`).getUTCDay()]}）` : '';
+    if (!planDate) el('planDate').textContent = '计划日期未知';
+    else if (planDate === beijingToday() && locked) el('planDate').innerHTML = `<span class="day-badge today">今天 · 已锁定 ${lockTime}</span><b>${dayText}</b>的计划，交易程序正在用，只能临时屏蔽`;
+    else if (dayWindow && planDate === dayWindow.next) el('planDate').innerHTML = `<span class="day-badge next">${dayLabel(planDate)} · 编辑中</span><b>${dayText}</b>的计划`;
+    else el('planDate').innerHTML = `给 <b>${dayText}</b>用的计划${locked ? '（已锁定，只能临时屏蔽）' : ''}`;
+    el('dayTabs').hidden = !dayWindow;
+    el('regroupButton').hidden = locked; // 锁定时不能重新分组
+    if (dayWindow) {
+      el('tabToday').textContent = `今天 ${formatDate(dayWindow.today).trim()}（已锁定）`;
+      el('tabNext').textContent = `编辑${dayLabel(dayWindow.next)}（${formatDate(dayWindow.next).trim()}）`;
+      el('tabToday').setAttribute('aria-pressed', String(planDate === dayWindow.today));
+      el('tabNext').setAttribute('aria-pressed', String(planDate === dayWindow.next));
+    }
     // 只在组名输入框没有焦点时重画分组（打字时不打断）
     const focused = document.activeElement?.classList?.contains('group-name');
     if (!focused) {
-      el('groups').innerHTML = groups.map((group, index) => `<section class="box" data-group="${index}">
+      // 锁定时只读，空组不显示（index 仍按原位置，下拉框里的组号对得上）
+      el('groups').innerHTML = groups.map((group, index) => (locked && !group.codes.length ? '' : `<section class="box" data-group="${index}">
         <h2><input class="group-name" data-group="${index}" value="${escapeHtml(group.name)}" aria-label="组名" ${locked ? 'disabled' : ''}><small>${group.codes.length} 只，只买最先触发的一只</small></h2>
         ${group.codes.length ? group.codes.map(code => stockRow(code, locked ? null : `g${index}`)).join('') : '<div class="empty">空组，会自动去掉</div>'}
-      </section>`).join('');
+      </section>`)).join('');
     }
     el('singles').innerHTML = singles.length ? singles.map(code => stockRow(code, locked ? null : 'single')).join('') : '<div class="empty">没有</div>';
     const blockedRows = [...blocked].filter(code => watchCodes.has(code) || manualBlocked.has(code)).map(code => {
