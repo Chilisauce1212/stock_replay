@@ -34,6 +34,8 @@
     .notice.bad { border-color: var(--bad); color: #ff8b98; }
     .notice.good { border-color: var(--ok); color: #7ee2b8; }
     .notice[hidden] { display: none; }
+    #todayWarn, #switchBox { font-size: 15px; font-weight: 600; }
+    #switchBox { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     section.box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; min-width: 0; }
     section.box h2 { font-size: 14px; margin: 0; color: #fff; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     section.box h2 small { color: var(--muted); font-weight: normal; }
@@ -74,6 +76,8 @@
     <button class="btn" id="regroupButton" type="button" title="按每只票首板那天归的新闻事件题材重新分组（屏蔽的不动）">按新闻题材重新分组</button>
     <span class="meta tabular" id="lastUpdate"></span>
   </div>
+  <div class="notice bad" id="todayWarn" hidden role="alert"></div>
+  <div class="notice bad" id="switchBox" hidden role="alert"><span id="switchText"></span> <button class="btn primary" id="switchButton" type="button"></button></div>
   <div class="notice bad" id="saveError" hidden role="alert"></div>
   <div class="notice" id="status" hidden></div>
   <div class="notice warn" id="missing" hidden></div>
@@ -265,20 +269,15 @@
       saveError = `计划在别的页面被改过，已载入第 ${version} 版，你刚才那一步没存上，请再做一次`;
       render();
     } else if (status === 423) {
+      // 已锁定（当天 9:15 推送之后）：不再悄悄切到下一个交易日（2026-12-21 用户 09:17 分组，4 次保存都进了第二天，当天没有计划），
+      // 醒目提示，用户点按钮确认后才切；切过去时带上现在页面上的分组
       const lockedDate = planDate;
+      locked = true;
+      saveError = '';
       const fresh = await api('/plan').catch(() => null);
-      if (fresh && fresh.status < 400 && fresh.body.date && fresh.body.date !== lockedDate) {
-        planDate = fresh.body.date;
-        locked = Boolean(fresh.body.locked);
-        if (fresh.body.plan) applyPlan(fresh.body.plan); else { version = 0; lastSavedJson = ''; }
-        saveError = `${formatDate(lockedDate)}的计划已锁定，现在编辑的是${formatDate(planDate)}的`;
-        render();
-        scheduleSave('锁定后转到下一个交易日', 0);
-      } else {
-        locked = true;
-        saveError = `${formatDate(lockedDate)}的计划已锁定（开盘推送之后），只能临时屏蔽某只`;
-        render();
-      }
+      const nextDate = fresh && fresh.status < 400 && fresh.body.date && fresh.body.date !== lockedDate ? fresh.body.date : '';
+      offerSwitch(lockedDate, nextDate, fresh?.body?.plan || null);
+      render();
     } else if (status === 400) {
       saveError = `没存上：${body.msg || '校验没通过'}（改一下后会自动再存）`;
     } else {
@@ -295,6 +294,48 @@
   }
 
   const formatDate = date => (date ? ` ${Number(date.slice(5, 7))} 月 ${Number(date.slice(8))} 日` : '');
+  const beijingToday = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  const beijingClock = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(11, 16);
+
+  // 锁定后问用户要不要改下一个交易日的计划（切过去时保留页面上现在的分组，然后自动保存到那一天）
+  let switchTarget = null;
+  function offerSwitch(lockedDate, nextDate, nextPlan) {
+    switchTarget = nextDate ? { date: nextDate, plan: nextPlan } : null;
+    el('switchText').textContent = `${formatDate(lockedDate)}的计划已在 9:15 锁定，你刚才的改动没存上${nextDate ? `。要把现在页面上的分组存成${formatDate(nextDate)}的计划吗？` : '，今天只能临时屏蔽某只'}`;
+    el('switchButton').hidden = !nextDate;
+    el('switchButton').textContent = nextDate ? `改成编辑${formatDate(nextDate)}的计划` : '';
+    el('switchBox').hidden = false;
+  }
+  el('switchButton').addEventListener('click', () => {
+    if (!switchTarget) return;
+    planDate = switchTarget.date;
+    locked = false;
+    // 那一天已经有计划：只把版本号对上（保存时不冲突），内容用页面上现在的
+    version = Number(switchTarget.plan?.version || 0);
+    lastSavedJson = '';
+    switchTarget = null;
+    el('switchBox').hidden = true;
+    render();
+    scheduleSave('锁定后用户确认改成下一个交易日', 0);
+    checkToday();
+  });
+
+  // 今天（交易日 15:00 前）有没有盯盘计划；页面编辑的不是今天时也一直提示
+  async function checkToday() {
+    const today = beijingToday();
+    const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+    const tradingHours = weekday >= 1 && weekday <= 5 && beijingClock() < '15:00';
+    const lines = [];
+    if (tradingHours) {
+      const res = await api(`/plan?date=${today}`).catch(() => null);
+      const known = res && res.status < 400 && res.body.date === today;
+      if (known && !res.body.plan) lines.push(`今天（${formatDate(today).trim()}）没有盯盘计划，交易程序今天不会买任何票`);
+      if (planDate && planDate !== today && known && res.body.plan) lines.push(`注意：现在编辑的是${formatDate(planDate)}的计划，不是今天的`);
+      else if (planDate && planDate !== today && known) lines.push(`现在编辑的是${formatDate(planDate)}的计划`);
+    }
+    el('todayWarn').textContent = lines.join('；');
+    el('todayWarn').hidden = !lines.length;
+  }
 
   async function loadAll() {
     const [planRes, watchRes, holdRes] = await Promise.all([api('/plan'), api('/watchlist'), api('/holdings')]);
@@ -312,6 +353,7 @@
     if (!plan) autoGroup();
     render();
     markUpdated();
+    checkToday();
     // 没有计划（先按新闻题材预分组）或自选比计划多了票：直接存一次
     if (hasUnsaved()) scheduleSave(plan ? '载入时补上新加的自选' : '首次按新闻题材自动分组', 0);
   }
@@ -348,6 +390,7 @@
       render();
       flashChanged(before);
       markUpdated();
+      checkToday();
       if (notes.length) showStatus(notes.join('；'), 'warn');
       if (hasUnsaved()) scheduleSave(notes.length ? notes.map(note => note.replace(/[，,].*$/, '')).join('、') : '自选或持仓变化', 0);
     } catch {
