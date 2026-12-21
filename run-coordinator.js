@@ -8,9 +8,7 @@
 //   - 抢标记用 R2 条件写入（不存在才创建 / ETag 没变才覆盖），同一时刻只有一台能拿到
 //   - 跑的时候每 2 分钟更新 heartbeatAt；超过 15 分钟没更新算对方挂了（断电、断网、卡死），可以接手
 //   - 主（primary）：标记已 done 且成功、或别人正在跑（心跳新鲜）就不跑
-//   - 备（fallback）：标记 done 就不跑（2026-12-21 用户要求：对方跑完但有步骤失败也不接手，失败的步骤在笔记本上补；
-//     12-18、12-21 两次接手重跑都只是重复花钱，失败原因在备机上一样）；对方正在跑就每 5 分钟看一次，最多等 4 小时；
-//     没有标记、心跳过期才接手
+//   - 备（fallback）：标记 done 且成功就不跑；对方正在跑就每 5 分钟看一次，最多等 4 小时；没有标记、心跳过期、或对方跑完但失败了就接手
 // 本地缓存经 R2 state/v2/ 增量同步（state-sync.js，按内容哈希、大缓存分块，只传变了的）：拿到标记后，如果 R2 上的状态是另一台更新的、
 // 比本机上次同步新，先下载变了的部分；跑完（成功或失败）都上传本机变了的部分，再把标记改成 done。
 //
@@ -232,11 +230,6 @@ async function claim(key, tradeDate) {
       log(`${tradeDate} 已由 ${value.host} 在 ${value.finishedAt} 跑完，不用跑`);
       return null;
     }
-    // 备机：对方跑完但有步骤失败也不接手（2026-12-21 用户要求），失败的步骤在笔记本上补
-    if (value?.state === 'done' && options.role === 'fallback') {
-      log(`${tradeDate} 已由 ${value.host} 在 ${value.finishedAt} 跑完（退出码 ${value.exitCode}），备机不接手，失败的步骤在笔记本上补`);
-      return null;
-    }
     if (value?.state === 'running' && fresh(status)) {
       if (value.host === options.host) {
         log(`!!! 标记显示本机（${value.host}）正在跑 ${tradeDate}（心跳 ${value.heartbeatAt}），可能有另一个进程，不重复跑`);
@@ -432,7 +425,7 @@ async function main() {
     await notify(`${hostName(options.host)}跑完，用时 ${minutes} 分钟`, { ok: true, detail });
   } else {
     const what = summary.failed.length ? `${summary.failed.length} 步失败` : `退出码 ${exitCode}`;
-    await notify(`${hostName(options.host)}跑完，${what}`, { detail: `${detail}${options.role === 'primary' && exitCode !== 0 ? '；阿里云不会接手，失败的步骤要在笔记本上补' : ''}` });
+    await notify(`${hostName(options.host)}跑完，${what}`, { detail: `${detail}${options.role === 'primary' && exitCode !== 0 ? '；阿里云 22:30 会重跑' : ''}` });
   }
   return exitCode;
 }
