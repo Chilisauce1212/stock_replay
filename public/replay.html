@@ -1138,7 +1138,7 @@
       <strong id="intradayTitle"></strong>
       <span id="intradayDay"></span>
       <label title="成交分布（volume profile）：这一天每个价位成交了多少，画在分时图右侧。红＝主动买，绿＝主动卖，灰＝中性（含集合竞价）；黄框是成交最多的价位。买卖方向是通达信逐笔自带的"><input id="intradayProfileEnabled" type="checkbox" checked onchange="toggleIntradayProfile()">成交分布</label>
-      <label title="显示 9:15–9:25 开盘集合竞价：分时图画出匹配价的走势（半透明背景），回放从 9:15 开始，盘口显示匹配价和未匹配量；关掉后不画竞价，回放从 9:30 开始（9:25 开盘那笔已放出）"><input type="checkbox" id="intradayAuctionEnabled" onchange="toggleIntradayAuction()">竞价阶段</label>
+      <label title="显示 9:15–9:25 开盘集合竞价：分时图画出匹配价的走势（半透明背景），下方画竞价的量：蓝＝已匹配，上面红＝未匹配买、绿＝未匹配卖（刻度和盘中的量分开），收盘竞价 14:57–15:00 也画；回放从 9:15 开始，盘口显示匹配价和未匹配量；关掉后不画竞价，回放从 9:30 开始（9:25 开盘那笔已放出）"><input type="checkbox" id="intradayAuctionEnabled" onchange="toggleIntradayAuction()">竞价阶段</label>
       <label title="买入之后，从买入那天起的每一天分时都画一条成本价线（买入价，不复权，和分时同一口径）。分时回放里点的买入也算"><input type="checkbox" id="intradayCostEnabled" onchange="toggleIntradayCost()">成本价</label>
       <span class="intraday-spacer"></span>
       <button type="button" id="intradayReplayThis" title="从开盘重新回放正在看的这一天（已经揭晓的 K 线），不会揭晓新的 K 线；可以在回放中标记买卖点" onclick="startIntradayReplay(intradayView?.date)">回放这天</button>
@@ -5003,7 +5003,24 @@
     const volume = intradayChart.addSeries(LightweightCharts.HistogramSeries, {
       ...quiet, priceFormat: { type: 'volume' },
     }, 1);
-    intradaySeries = { percent, average, price, volume };
+    // 集合竞价的量（2026-12-29）：未匹配叠在已匹配上面。量级和盘中差很多（涨停价上未匹配常有几十万手），
+    // 开盘、收盘各用一个独立刻度，不压扁盘中的量柱；柱子高度不能和盘中的量直接比
+    const auctionVolume = priceScaleId => {
+      const options = {
+        ...quiet, priceScaleId, priceFormat: { type: 'volume' },
+        autoscaleInfoProvider: original => {
+          const info = original();
+          return info && { ...info, priceRange: { minValue: 0, maxValue: Math.max(1, info.priceRange.maxValue) } };
+        },
+      };
+      const unmatched = intradayChart.addSeries(LightweightCharts.HistogramSeries, options, 1);
+      const matched = intradayChart.addSeries(LightweightCharts.HistogramSeries, { ...options, color: '#8ea2d8' }, 1);
+      unmatched.priceScale().applyOptions({ scaleMargins: { top: 0.04, bottom: 0.04 } });
+      return [unmatched, matched];
+    };
+    const [openUnmatched, openMatched] = auctionVolume('auction-open');
+    const [closeUnmatched, closeMatched] = auctionVolume('auction-close');
+    intradaySeries = { percent, average, price, volume, openUnmatched, openMatched, closeUnmatched, closeMatched };
     if (LightweightCharts.createSeriesMarkers) intradayMarkers = LightweightCharts.createSeriesMarkers(price, []);
     if (window.ResizeObserver) new ResizeObserver(scheduleIntradayProfile).observe(container);
     const panes = intradayChart.panes();
@@ -5013,7 +5030,8 @@
     }
     intradayChart.subscribeCrosshairMove(param => {
       const point = param.time ? intradayView?.byTime?.get(param.time) : null;
-      updateIntradayInfo(point || null);
+      const auctionPoint = param.time ? intradayView?.auctionByTime?.get(param.time) : null;
+      updateIntradayInfo(point || null, auctionPoint || null);
       updateIntradayProfileInfo(param.point && param.paneIndex === 0 ? param.point.y : null);
     });
   }
@@ -5055,13 +5073,30 @@
     return parts.join(' · ');
   }
 
+  // 悬停在竞价的量柱上：这一刻的匹配价、已匹配、未匹配（[HHMMSS, 匹配价(厘), 已匹配, 未匹配买, 未匹配卖]）
+  function intradayAuctionPointText([time, price, matched, unmatchedBid, unmatchedAsk]) {
+    const { previousClose } = intradayView;
+    const digits = String(time).padStart(6, '0');
+    const parts = [`${digits.slice(0, 2)}:${digits.slice(2, 4)}:${digits.slice(4)} ${time < 92500 ? '开盘' : '收盘'}集合竞价`];
+    if (price) {
+      const value = price / 1000;
+      parts.push(`匹配价 ${intradayColored(value, previousClose, `${value.toFixed(2)} ${value >= previousClose ? '+' : ''}${((value / previousClose - 1) * 100).toFixed(2)}%`)}`);
+      parts.push(`已匹配 ${matched} 手`);
+    } else {
+      parts.push('暂无匹配');
+    }
+    if (unmatchedBid > 0) parts.push(`<span class="up">未匹配买 ${unmatchedBid} 手</span>`);
+    if (unmatchedAsk > 0) parts.push(`<span class="down">未匹配卖 ${unmatchedAsk} 手</span>`);
+    return parts.join(' · ');
+  }
+
   function intradayColored(value, base, text) {
     const className = value > base ? 'up' : value < base ? 'down' : '';
     return `<span class="${className}">${text}</span>`;
   }
 
   // 没有悬停时显示开高低收（回放时只算到已放出的部分）；悬停时显示那一分钟
-  function updateIntradayInfo(point) {
+  function updateIntradayInfo(point, auctionPoint = null) {
     const node = document.getElementById('intradayInfo');
     if (!intradayView?.data) {
       node.textContent = '';
@@ -5071,6 +5106,10 @@
     const shown = intradayView.shown;
     const pct = value => `${value >= previousClose ? '+' : ''}${((value / previousClose - 1) * 100).toFixed(2)}%`;
     const priced = value => intradayColored(value, previousClose, value.toFixed(2));
+    if (auctionPoint) {
+      node.innerHTML = intradayAuctionPointText(auctionPoint);
+      return;
+    }
     if (point) {
       node.innerHTML = `${point.time} · 价 ${priced(point.price)} ${intradayColored(point.price, previousClose, pct(point.price))} ${point.high > point.low ? ` · 高 ${priced(point.high)} 低 ${priced(point.low)}` : ''} · 均价 ${priced(point.average)} · 量 ${point.volume} 手 · 额 ${intradayAmount(point.amount)}${intradayCumulativeText(point)}`;
       return;
@@ -5123,7 +5162,13 @@
         return { time: minute, start: Date.UTC(year, month - 1, day, 9, 15 + offset) / 1000 };
       })
       : [];
-    intradayView = { date, data, klineClose, previousClose, range, slots, auctionSlots, auctionLine, byTime: new Map(), cumulative: new Map(), adjusted: Math.abs(data.close - klineClose) > 0.011 };
+    // 收盘集合竞价（14:57–14:59）基本没有成交，分钟格子里没有的补上占位，才有地方画竞价的量
+    const auctionVolumes = intradayAuctionEnabled && data.frames ? (data.auctionVolumes ||= auctionVolumeRows(data.frames)) : [];
+    const closingSlots = auctionVolumes.some(row => row[0] >= 145700)
+      ? ['14:57', '14:58', '14:59'].map((time, offset) => ({ time, start: Date.UTC(year, month - 1, day, 14, 57 + offset) / 1000 }))
+      : [];
+    const missingSlots = closingSlots.filter(slot => !slots.some(item => item.time === slot.time));
+    intradayView = { date, data, klineClose, previousClose, range, slots, auctionSlots, auctionLine, auctionVolumes, closingSlots, missingSlots, auctionByTime: new Map(), byTime: new Map(), cumulative: new Map(), adjusted: Math.abs(data.close - klineClose) > 0.011 };
     if (data.ticks && data.clocks) {
       // 盘口帧有真实的时分秒
       intradayView.tickClock = data.clocks;
@@ -5226,7 +5271,16 @@
         }
       }
     }
+    let missing = 0;
     view.slots.forEach((slot, position) => {
+      while (missing < view.missingSlots.length && view.missingSlots[missing].start < slot.start) {
+        for (let step = 0; step < 4; step++) {
+          const time = view.missingSlots[missing].start + step * 15;
+          for (const list of [prices, averages, volumes]) list.push({ time });
+          percents.push({ time, value: 0 });
+        }
+        missing++;
+      }
       const minute = minutes[position];
       if (!minute) {
         // 还没放到的分钟：价格、均价、量不画。图表库会丢掉末尾没有数值的占位点（实测 5.2.1），
@@ -5275,6 +5329,7 @@
     intradaySeries.average.setData(averages);
     intradaySeries.percent.setData(percents);
     intradaySeries.volume.setData(volumes);
+    drawIntradayAuctionVolume(view, replay ? replay.cursor : Infinity);
     // 买卖点：回放放到那一分钟之后、或回放结束后才标
     if (intradayMarkers) {
       const trade = intradayTrade();
@@ -5290,6 +5345,39 @@
     updateIntradayInfo(null);
     updateIntradayReplayResult();
     drawIntradayTicks();
+  }
+
+  // 竞价的量柱：每 15 秒取当时最新的一帧（回放时只取已放出的帧），下面是已匹配，上面叠未匹配（买多红、卖多绿）
+  function drawIntradayAuctionVolume(view, limit) {
+    view.auctionByTime = new Map();
+    const draw = (slots, from, to, unmatchedSeries, matchedSeries) => {
+      const rows = view.auctionVolumes.filter(row => row[0] >= from && row[0] < to);
+      const unmatched = [];
+      const matched = [];
+      let pointer = -1;
+      for (const slot of rows.length ? slots : []) {
+        for (let step = 0; step < 4; step++) {
+          const time = slot.start + step * 15;
+          const clock = Number(slot.time.replace(':', '')) * 100 + step * 15;
+          let fresh = false;
+          while (pointer + 1 < rows.length && rows[pointer + 1][0] < clock + 15 && rows[pointer + 1][5] < limit) {
+            pointer++;
+            fresh = true;
+          }
+          // 回放还没放到的时刻不画；已放过的时段里这 15 秒没有新帧就沿用上一帧
+          if (pointer < 0 || (!fresh && pointer + 1 < rows.length && rows[pointer + 1][5] >= limit)) continue;
+          const row = rows[pointer];
+          view.auctionByTime.set(time, row);
+          const buy = row[3] >= row[4];
+          unmatched.push({ time, value: row[2] + (buy ? row[3] : row[4]), color: buy ? '#d9534f' : '#2f9e5b' });
+          matched.push({ time, value: row[2] });
+        }
+      }
+      unmatchedSeries.setData(unmatched);
+      matchedSeries.setData(matched);
+    };
+    draw(view.auctionSlots || [], 91500, 92500, intradaySeries.openUnmatched, intradaySeries.openMatched);
+    draw(view.closingSlots || [], 145700, 150000, intradaySeries.closeUnmatched, intradaySeries.closeMatched);
   }
 
   // 分笔明细：回放时在右边列出最近放出的分笔，新的在上面
@@ -5803,7 +5891,7 @@
     const scale = intradayChart.timeScale();
     const left = intradayChart.priceScale('left').width();
     const height = intradayChart.panes()[0].getHeight() + 1 + (intradayChart.panes()[1]?.getHeight() || 0);
-    const step = Math.max(2, scale.width() / Math.max(1, (view.slots.length + (view.auctionSlots?.length || 0)) * 4));
+    const step = Math.max(2, scale.width() / Math.max(1, (view.slots.length + (view.auctionSlots?.length || 0) + (view.missingSlots?.length || 0)) * 4));
     const shade = (from, to) => {
       const start = scale.timeToCoordinate(from);
       const end = scale.timeToCoordinate(to);
@@ -5816,8 +5904,44 @@
       container.append(element);
     };
     if (view.auctionSlots?.length) shade(view.auctionSlots[0].start, view.auctionSlots.at(-1).start + 45);
-    const closing = view.slots.filter(slot => slot.time >= '14:57' && slot.time <= '15:00');
+    const closing = [...(view.closingSlots || []), ...view.slots.filter(slot => slot.time >= '14:57' && slot.time <= '15:00')]
+      .sort((left, right) => left.start - right.start);
     if (closing.length) shade(closing[0].start, closing.at(-1).start + 45);
+  }
+
+  // 集合竞价每一帧的量：[HHMMSS, 匹配价(厘，没有匹配是 0), 已匹配(手), 未匹配买, 未匹配卖, 帧序号]。盘口累积规则同 intradayBookAt
+  function auctionVolumeRows(frames) {
+    const rows = [];
+    const bids = new Map();
+    const asks = new Map();
+    let unmatchedBid = 0;
+    let unmatchedAsk = 0;
+    frames.forEach(([time, , , , deltas], position) => {
+      const continuous = time >= 92500 && time < 145700;
+      for (const [price, flag, quantity] of deltas) {
+        if (price === 0) {
+          if (flag === 0) unmatchedBid = quantity;
+          else if (flag === 1) unmatchedAsk = quantity;
+          else if (flag === 2) unmatchedBid = 0;
+          else if (flag === 3) unmatchedAsk = 0;
+        } else if (flag === 0) {
+          if (continuous) asks.delete(price);
+          bids.set(price, quantity);
+        } else if (flag === 1) {
+          if (continuous) bids.delete(price);
+          asks.set(price, quantity);
+        } else if (flag === 2) {
+          bids.delete(price);
+        } else if (flag === 3) {
+          asks.delete(price);
+        }
+      }
+      if (time < 91500 || !isAuctionTime(time)) return;
+      const bid = bids.size ? Math.max(...bids.keys()) : 0;
+      const matched = bid && bid === (asks.size ? Math.min(...asks.keys()) : 0) ? Math.min(bids.get(bid), asks.get(bid)) : 0;
+      rows.push([time, matched ? bid : 0, matched, unmatchedBid, unmatchedAsk, position]);
+    });
+    return rows;
   }
 
   // 集合竞价（9:25 前、14:57–15:00）里虚拟匹配价或匹配量变了的帧：帧序号 → [匹配价(厘), 匹配量(手)]
