@@ -68,6 +68,14 @@
     @keyframes flash { from { background: rgba(240, 185, 11, .28); } to { background: transparent; } }
     @media (prefers-reduced-motion: reduce) { .btn.busy::before, .stock.flash { animation: none; } .stock.flash { background: rgba(240, 185, 11, .15); } }
     #lastUpdate { margin-left: auto; }
+    /* 可疑检测（2026-12-30）：同题材昨天已有二板及以上 */
+    .board-hint { grid-column: 1 / -1; display: grid; gap: 3px; font-size: 13px; overflow-wrap: anywhere; }
+    .board-hint:empty { display: none; }
+    .board-hint > div { border-left: 3px solid var(--line); padding: 1px 8px; color: var(--muted); }
+    .board-hint .lv3 { border-color: var(--bad); background: rgba(246, 70, 93, .12); color: #ffb3bc; }
+    .board-hint .lv3 b { color: #ff8b98; }
+    .board-hint .lv2 { border-color: var(--accent); color: #d9c07a; }
+    .board-hint summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   </style>
 </head>
 <body>
@@ -92,6 +100,7 @@
   <div class="notice bad" id="switchBox" hidden role="alert"><span id="switchText"></span> <button class="btn primary" id="switchButton" type="button"></button></div>
   <div class="notice bad" id="saveError" hidden role="alert"></div>
   <div class="notice" id="status" hidden></div>
+  <div class="notice" id="boardCheck" hidden role="status"></div>
   <div class="notice warn" id="missing" hidden></div>
   <div class="notice warn" id="holdingsWarn" hidden></div>
   <div class="groups" id="groups"></div>
@@ -105,6 +114,7 @@
   </section>
   <p class="meta">规则：同一组里只买最先触发买点的那一只，其余当天不买；单独盯的各自触发就买。每一步操作都会自动保存，量化服务按这份计划盯盘，9:15 推送当天盯哪些票，<span id="lockTimeText">9:24</span>（集合竞价出价之前）当天的计划锁定，之后只能临时屏蔽。</p>
 </main>
+<script src="board-check.js"></script>
 <script>
   const el = id => document.getElementById(id);
   const escapeHtml = text => String(text ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -129,6 +139,9 @@
   let holdingsOk = false;
   let groups = [];        // [{ name, codes: [code] }]
   let manualBlocked = new Map(); // code → 原因
+  let calendarMonths = []; // 最近两个月的新闻日历，可疑检测用
+  let calendarAt = 0;
+  let boardSnap = null;    // 计划日前一个交易日的连板票
   let themeOf = new Map(); // code6 → 首板那天的新闻事件题材
   // 自动保存（2026-12-16 用户要求去掉手动保存）
   let lastSavedJson = ''; // 上次存上的计划内容（不含 baseVersion），和当前比较判断有没有没存的改动
@@ -189,15 +202,68 @@
   // 新闻事件题材：取最近两个月的新闻日历，找每只票最近一次出现时的题材（连板票是它首板那天归的）
   async function loadThemes() {
     themeOf = new Map();
+    const loaded = [];
     try {
       const months = (await (await fetch('/api/news-calendar')).json()).months || [];
       for (const month of months.slice(-2).reverse()) {
         const data = (await (await fetch(`/api/news-calendar/${month}`)).json()).data;
+        if (data) loaded.push(data);
         for (const day of [...(data?.days || [])].reverse()) {
           for (const stock of day.stocks || []) if (!themeOf.has(stock.c) && stock.et?.length) themeOf.set(stock.c, stock.et[0]);
         }
       }
     } catch { /* 题材取不到就不预分组 */ }
+    if (loaded.length) calendarMonths = loaded;
+    calendarAt = Date.now();
+  }
+
+  // ===== 可疑检测（2026-12-30 用户要求）：准备做一进二的票，同题材昨天已经有二板及以上就提示。比对规则在 board-check.js =====
+  // 计划日的前一个工作日（节假日后可能对不上，所以只用来提示「数据可能还没更新」）
+  function previousWeekday(date) {
+    const day = new Date(`${date}T00:00:00Z`);
+    do day.setUTCDate(day.getUTCDate() - 1); while (day.getUTCDay() === 0 || day.getUTCDay() === 6);
+    return day.toISOString().slice(0, 10);
+  }
+
+  function hintHtml(results) {
+    const line = ({ leader, level, reasons }) => {
+      const bySource = new Map();
+      for (const { from, text, title } of reasons) bySource.set(from, [...(bySource.get(from) || []), title ? `${text}（《${title.length > 30 ? `${title.slice(0, 30)}…` : title}》）` : text]);
+      const detail = [...bySource].map(([from, texts]) => `${from}：${texts.slice(0, 2).join('、')}`).join('；');
+      return `<div class="lv${level}">${level === 3 ? '⚠ 已有' : level === 2 ? '可能相关' : '新闻提到'} <b>${leader.boards} 板</b> ${escapeHtml(leader.name)} · ${escapeHtml(detail)}</div>`;
+    };
+    // 最多直接列 3 只，其余和只有新闻对上的折叠
+    const main = results.filter(item => item.level >= 2).slice(0, 3);
+    const rest = results.filter(item => !main.includes(item));
+    return main.map(line).join('') + (rest.length ? `<details><summary>另有 ${rest.length} 只相关性较弱</summary>${rest.map(line).join('')}</details>` : '');
+  }
+
+  // 只更新提示，不重画列表（打字改组名时也能马上重新比对）
+  function updateBoardHints() {
+    const box = el('boardCheck');
+    boardSnap = window.BoardCheck && planDate ? BoardCheck.snapshot(calendarMonths, planDate) : null;
+    if (!boardSnap || !watch.length) { box.hidden = !watch.length; box.className = 'notice warn'; box.textContent = '可疑检测暂时用不了：没取到连板数据'; return; }
+    const blocked = blockedCodes();
+    const groupOf = new Map(groups.flatMap(group => group.codes.map(code => [code, group.name])));
+    const flagged = [];
+    for (const node of document.querySelectorAll('.board-hint[data-code]')) {
+      const code = node.dataset.code;
+      const results = blocked.has(code) ? [] : BoardCheck.check(boardSnap, code6(code), groupOf.get(code) || '');
+      const open = Boolean(node.querySelector('details[open]'));
+      const html = hintHtml(results);
+      if (node.dataset.html !== html) {
+        node.dataset.html = html;
+        node.innerHTML = html;
+        if (open) node.querySelector('details')?.setAttribute('open', '');
+      }
+      const top = results.filter(item => item.level === 3);
+      if (top.length) flagged.push(`${nameOf(code)}（${top.slice(0, 2).map(item => `${item.leader.name} ${item.leader.boards} 板`).join('、')}${top.length > 2 ? ` 等 ${top.length} 只` : ''}）`);
+    }
+    const stale = boardSnap.date < previousWeekday(planDate);
+    const date = formatDate(boardSnap.date).trim();
+    box.hidden = false;
+    box.className = `notice ${flagged.length ? 'bad' : stale ? 'warn' : 'good'}`;
+    box.textContent = `${flagged.length ? `⚠ ${flagged.length} 只同题材已有二板及以上：${flagged.join('；')}` : '没有发现同题材已有二板及以上的票'}。对照 ${date}收盘的 ${boardSnap.leaders.length} 只连板票${stale ? '，不是最新的：当天数据要等晚上 21:00 的每日更新跑完，之后这里会自动重新检查' : ''}`;
   }
 
   function autoGroup() {
@@ -443,6 +509,8 @@
           for (const code of oldHold) if (!holdings.has(code) && watch.some(item => item.code6 === code)) notes.push(`${watch.find(item => item.code6 === code)?.name || code} 已不是持仓，取消「持仓」屏蔽`);
         }
       }
+      // 连板数据还不是最新的（21:00 更新完之前）：每 10 分钟重新取一次新闻日历
+      if (Date.now() - calendarAt > 600_000 && (!boardSnap || boardSnap.date < previousWeekday(planDate))) await loadThemes();
       render();
       flashChanged(before);
       markUpdated();
@@ -477,7 +545,7 @@
     const theme = themeOf.get(code6(code));
     const isNew = item?.added && Date.now() - Date.parse(item.added) < 6 * 3600_000;
     return `<div class="stock" data-code="${escapeHtml(code)}"><div><span class="name">${escapeHtml(nameOf(code))}</span><span class="tag tabular">${escapeHtml(code6(code))}</span>${isNew ? '<span class="tag new">新</span>' : ''}${extra}
-      <div class="sub">${theme ? `新闻题材：${escapeHtml(theme)}` : '没有新闻题材'}</div></div>${current === null ? lockedButton(code) : moveSelect(code, current)}</div>`;
+      <div class="sub">${theme ? `新闻题材：${escapeHtml(theme)}` : '没有新闻题材'}</div></div>${current === null ? lockedButton(code) : moveSelect(code, current)}<div class="board-hint" data-code="${escapeHtml(code)}"></div></div>`;
   }
 
   function render() {
@@ -524,6 +592,7 @@
     el('holdingsWarn').hidden = holdingsOk;
     el('holdingsWarn').textContent = holdingsOk ? '' : '持仓暂时拿不到：已持有的票请手动屏蔽，避免重复买入';
     updateSaveState();
+    updateBoardHints();
   }
 
   function moveTo(code, target) {
@@ -560,6 +629,7 @@
     const input = event.target.closest('input.group-name');
     if (!input) return;
     groups[Number(input.dataset.group)].name = input.value;
+    updateBoardHints();
     scheduleSave('改组名');
   });
   document.addEventListener('focusout', event => {
