@@ -68,6 +68,12 @@
     @keyframes flash { from { background: rgba(240, 185, 11, .28); } to { background: transparent; } }
     @media (prefers-reduced-motion: reduce) { .btn.busy::before, .stock.flash { animation: none; } .stock.flash { background: rgba(240, 185, 11, .15); } }
     #lastUpdate { margin-left: auto; }
+    /* 新闻题材（黄底）、涨停原因（蓝框）拆成标签；和昨天的连板票对上的变红底 */
+    .stock .topics { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; color: var(--muted); font-size: 12px; }
+    .chip { font-size: 13px; line-height: 1.5; padding: 0 7px; border-radius: 4px; border: 1px solid transparent; overflow-wrap: anywhere; }
+    .chip.theme { background: var(--accent); color: #111; font-weight: 700; }
+    .chip.reason { background: rgba(91, 141, 239, .16); border-color: rgba(91, 141, 239, .6); color: #b9d0ff; font-weight: 600; }
+    .chip.hit { background: #c93347; border-color: #ff8b98; color: #fff; font-weight: 700; }
     /* 可疑检测（2026-12-30）：同题材昨天已有二板及以上 */
     .board-hint { grid-column: 1 / -1; display: grid; gap: 3px; font-size: 13px; overflow-wrap: anywhere; }
     .board-hint:empty { display: none; }
@@ -142,6 +148,7 @@
   let calendarMonths = []; // 最近两个月的新闻日历，可疑检测用
   let calendarAt = 0;
   let boardSnap = null;    // 计划日前一个交易日的连板票
+  let reasonOf = new Map(); // code6 → { text, day }：最近一次涨停那天的涨停原因（2026-12-30 用户要求显示）
   let themeOf = new Map(); // code6 → 首板那天的新闻事件题材
   // 自动保存（2026-12-16 用户要求去掉手动保存）
   let lastSavedJson = ''; // 上次存上的计划内容（不含 baseVersion），和当前比较判断有没有没存的改动
@@ -202,6 +209,7 @@
   // 新闻事件题材：取最近两个月的新闻日历，找每只票最近一次出现时的题材（连板票是它首板那天归的）
   async function loadThemes() {
     themeOf = new Map();
+    reasonOf = new Map();
     const loaded = [];
     try {
       const months = (await (await fetch('/api/news-calendar')).json()).months || [];
@@ -209,7 +217,10 @@
         const data = (await (await fetch(`/api/news-calendar/${month}`)).json()).data;
         if (data) loaded.push(data);
         for (const day of [...(data?.days || [])].reverse()) {
-          for (const stock of day.stocks || []) if (!themeOf.has(stock.c) && stock.et?.length) themeOf.set(stock.c, stock.et[0]);
+          for (const stock of day.stocks || []) {
+            if (!themeOf.has(stock.c) && stock.et?.length) themeOf.set(stock.c, stock.et[0]);
+            if (!reasonOf.has(stock.c) && stock.r) reasonOf.set(stock.c, { text: stock.r, day: day.d });
+          }
         }
       }
     } catch { /* 题材取不到就不预分组 */ }
@@ -255,6 +266,12 @@
         node.dataset.html = html;
         node.innerHTML = html;
         if (open) node.querySelector('details')?.setAttribute('open', '');
+      }
+      // 自己的哪些标签对上了连板票：变红（「A ≈ B」里前面是自己的词）
+      const hits = results.filter(item => item.level >= 2).flatMap(item => item.reasons).filter(item => item.from !== '重要新闻').map(item => item.text.split(' ≈ ')[0]);
+      for (const chip of node.parentElement.querySelectorAll('.chip')) {
+        const word = chip.dataset.word.replace(/\s/g, '').toUpperCase();
+        chip.classList.toggle('hit', hits.some(hit => word === hit || word.includes(hit)));
       }
       const top = results.filter(item => item.level === 3);
       if (top.length) flagged.push(`${nameOf(code)}（${top.slice(0, 2).map(item => `${item.leader.name} ${item.leader.boards} 板`).join('、')}${top.length > 2 ? ` 等 ${top.length} 只` : ''}）`);
@@ -543,9 +560,11 @@
   function stockRow(code, current, extra = '') {
     const item = watch.find(entry => entry.code === code);
     const theme = themeOf.get(code6(code));
+    const reason = reasonOf.get(code6(code));
     const isNew = item?.added && Date.now() - Date.parse(item.added) < 6 * 3600_000;
     return `<div class="stock" data-code="${escapeHtml(code)}"><div><span class="name">${escapeHtml(nameOf(code))}</span><span class="tag tabular">${escapeHtml(code6(code))}</span>${isNew ? '<span class="tag new">新</span>' : ''}${extra}
-      <div class="sub">${theme ? `新闻题材：${escapeHtml(theme)}` : '没有新闻题材'}</div></div>${current === null ? lockedButton(code) : moveSelect(code, current)}<div class="board-hint" data-code="${escapeHtml(code)}"></div></div>`;
+      <div class="topics">题材 ${theme ? `<span class="chip theme" data-word="${escapeHtml(theme)}">${escapeHtml(theme)}</span>` : '无'}</div>
+      <div class="topics">涨停原因 ${reason ? `${Number(reason.day.slice(5, 7))}-${reason.day.slice(8)} ${reason.text.split(/[+＋]/).filter(Boolean).map(word => `<span class="chip reason" data-word="${escapeHtml(word)}">${escapeHtml(word)}</span>`).join('')}` : '无'}</div></div>${current === null ? lockedButton(code) : moveSelect(code, current)}<div class="board-hint" data-code="${escapeHtml(code)}"></div></div>`;
   }
 
   function render() {
