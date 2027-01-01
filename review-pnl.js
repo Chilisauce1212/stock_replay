@@ -117,7 +117,17 @@ async function calcReviewPnl({ code, name, date, tradingDates, worker, isSealed 
   let next = await getDay(nextDate);
 
   if (!signalLimitUp) {
-    sell = { date: nextDate, tick: next.trades.find(t => t.time === '09:25') || next.trades[0], price: next.open, reason: '当天未收涨停，次日集合竞价价卖出' };
+    // 炸板（买入当天没封死）：次日挂成本价卖（2026-12-31 用户定，和实盘的卖出保护一致；版本 3 是次日集合竞价直接卖）
+    const last = next.trades[next.trades.length - 1];
+    const hit = next.trades.find(t => t.price >= cost - TOL);
+    if (next.open >= cost - TOL) {
+      // 挂的是限价卖单，开盘价不低于成本就在集合竞价按开盘价成交
+      sell = { date: nextDate, tick: next.trades.find(t => t.time === '09:25') || next.trades[0], price: next.open, reason: '当天未收涨停，次日挂成本价，集合竞价高于成本按开盘价成交' };
+    } else if (hit) {
+      sell = { date: nextDate, tick: hit, price: cost, reason: '当天未收涨停，次日挂成本价，盘中回到成本线成交' };
+    } else {
+      sell = { date: nextDate, tick: last, price: next.close, reason: '当天未收涨停，次日挂成本价没成交，按收盘价卖出' };
+    }
   } else if (next.open < cost - TOL) {
     const hit = next.trades.find(t => t.price >= cost - TOL);
     sell = hit
@@ -154,7 +164,7 @@ async function calcReviewPnl({ code, name, date, tradingDates, worker, isSealed 
 }
 
 // 盈亏规则变更时递增，已缓存且版本不同的结果会被视为过期并重算
-const RULES_VERSION = 3; // 3：收涨停改为封死口径
+const RULES_VERSION = 4; // 3：收涨停改为封死口径；4：买入当天没封死的，次日挂成本价、没成交按收盘价卖（原来次日集合竞价卖）
 
 // 「截至最新数据仍未断板」是临时结果，之后有了新 K 线要重算，不能当最终结果缓存（2026-12-12 发现大东方 11-06 一直停在 11-10 的收盘价）
 const isProvisionalPnl = pnl => String(pnl?.sellReason || '').startsWith('截至最新数据仍未断板');
