@@ -226,15 +226,16 @@
     } catch { /* 题材取不到就不预分组 */ }
     if (loaded.length) calendarMonths = loaded;
     calendarAt = Date.now();
+    await loadTradeDays();
   }
 
   // ===== 可疑检测（2026-12-30 用户要求）：准备做一进二的票，同题材昨天已经有二板及以上就提示。比对规则在 board-check.js =====
-  // 计划日的前一个工作日（节假日后可能对不上，所以只用来提示「数据可能还没更新」）
-  function previousWeekday(date) {
-    const day = new Date(`${date}T00:00:00Z`);
-    do day.setUTCDate(day.getUTCDate() - 1); while (day.getUTCDay() === 0 || day.getUTCDay() === 6);
-    return day.toISOString().slice(0, 10);
+  // 计划日的上一个交易日：查网站的交易日历（2027-01-01 起，原来按工作日推，元旦后会误报「数据不是最新的」）
+  let tradeDays = [];
+  async function loadTradeDays() {
+    try { tradeDays = (await (await fetch('/api/trade-days')).json()).dates || tradeDays; } catch { /* 取不到就不判断新旧 */ }
   }
+  const previousTradeDay = date => tradeDays.filter(day => day < date).pop() || '';
 
   function hintHtml(results) {
     const line = ({ leader, level, reasons }) => {
@@ -276,7 +277,7 @@
       const top = results.filter(item => item.level === 3);
       if (top.length) flagged.push(`${nameOf(code)}（${top.slice(0, 2).map(item => `${item.leader.name} ${item.leader.boards} 板`).join('、')}${top.length > 2 ? ` 等 ${top.length} 只` : ''}）`);
     }
-    const stale = boardSnap.date < previousWeekday(planDate);
+    const stale = boardSnap.date < previousTradeDay(planDate);
     const date = formatDate(boardSnap.date).trim();
     box.hidden = false;
     box.className = `notice ${flagged.length ? 'bad' : stale ? 'warn' : 'good'}`;
@@ -527,7 +528,7 @@
         }
       }
       // 连板数据还不是最新的（21:00 更新完之前）：每 10 分钟重新取一次新闻日历
-      if (Date.now() - calendarAt > 600_000 && (!boardSnap || boardSnap.date < previousWeekday(planDate))) await loadThemes();
+      if (Date.now() - calendarAt > 600_000 && (!boardSnap || boardSnap.date < previousTradeDay(planDate))) await loadThemes();
       render();
       flashChanged(before);
       markUpdated();
