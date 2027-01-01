@@ -220,7 +220,8 @@ function normalizeUsage(usage, format) {
 }
 
 // system 消息每次都一样，放在最前面，后面的请求能命中前缀缓存。
-async function callModel(system, input, { useSearch, thinking, maxTokens = 16000 }) {
+// temperature 不传就用接口默认值（新闻判断、第一遍归题材都不传，结果不变）；传 0 时每次取最有把握的答案，同样的输入回答基本固定
+async function callModel(system, input, { useSearch, thinking, maxTokens = 16000, temperature }) {
   const format = apiFormat();
   const base = process.env.BASEURL.replace(/\/$/, '');
   const userContent = JSON.stringify(input);
@@ -229,6 +230,7 @@ async function callModel(system, input, { useSearch, thinking, maxTokens = 16000
     const body = { model: process.env.MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content: userContent }] };
     if (useSearch) body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: MAX_SEARCHES }];
     if (!thinking) body.thinking = { type: 'disabled' };
+    if (temperature !== undefined) body.temperature = temperature;
     response = await fetch(`${base}/v1/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': process.env.APIKEY, 'anthropic-version': '2023-06-01' },
@@ -244,6 +246,7 @@ async function callModel(system, input, { useSearch, thinking, maxTokens = 16000
         model: process.env.MODEL,
         max_tokens: maxTokens,
         enable_thinking: Boolean(thinking),
+        ...(temperature !== undefined ? { temperature } : {}),
         messages: [{ role: 'system', content: system }, { role: 'user', content: userContent }],
       }),
       signal: AbortSignal.timeout(300_000),

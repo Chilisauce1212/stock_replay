@@ -76,6 +76,8 @@ const REVIEW_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-review.md');
 const MYSTIC_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-mystic.md');
 // 并购重组复看（2026-12-14）：只归了并购重组的首板，用它的重要新闻（news-llm 判为重要、类别不只是资本运作转型）找第二个题材
 const SECOND_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-second.md');
+// 收购标的归题材（2027-01-01）：前几遍加起来仍只有并购重组的首板，按新闻正文里写的标的业务归
+const TARGET_PROMPT_FILE = path.join(ROOT, 'prompts', 'theme-events-target.md');
 const NEWS_LLM_FILE = path.join(ROOT, 'reports', 'news-llm.json');
 // 名称玄学题材（2026-12-13）：东方系，或 X字辈 / X字股 / X字头，或催化里写着玄学、谐音、生肖、名字、名称、带 / 含某个字
 // （不只认东方和羊：历史上还有马字股、马字辈、华字辈；以后的生肖、别的字，只要模型的催化里这样写就能认出来）
@@ -119,6 +121,8 @@ function parseArgs(argv) {
     else if (argument === '--dry-run') options.dryRun = true; // 只数每一遍要处理多少天、多少只，不调模型、不写结果（缺的新闻照样补）
     else if (argument === '--mystic-only') options.mysticOnly = true; // 只跑玄学复看（第一遍、复看用已有结果）
     else if (argument === '--second-only') options.secondOnly = true; // 只跑并购重组复看（前几遍用已有结果）
+    else if (argument === '--target-only') options.targetOnly = true; // 只跑收购标的归题材
+    else if (argument === '--no-fetch') options.noFetch = true; // 不补新闻，只用已有缓存
     else if (argument === '--help' || argument === '-h') options.help = true;
     else throw new Error(`未知参数 ${argument}`);
   }
@@ -141,6 +145,29 @@ const NOISE = /龙虎榜|成交明细|主力资金|资金流|融资融券|融资
 // 盘点、复盘、梳理类标题：标题本身泛泛，但正文常点名本股（如「一图看懂Token服务产业链」里写「川润股份…液冷散热系统」），
 // 正文点名本股时把那一两句交给模型（mentions），算本股自己的依据（2026-11-08 用户要求）
 const ROUNDUP_TITLE = /盘点|梳理|透视|一图|一表|复盘|热点|名单|一览|汇总|全景|图谱|产业链/;
+
+// 收购标的做什么：只从写这只票自己的新闻（标题有它的名字或代码）正文里摘，公告汇总类文章一篇讲很多家，容易把别家的标的算到它头上。
+// 标题在讲收购、重组的，正文里介绍业务的句子都取（常直接写标的名字，不写「标的」二字）；其他文章只取同时写到「标的 / 收购」的。
+// 写产品写得具体的（顿号多）排前面，最多 5 句；带上出自哪篇文章（from），好分清在说谁
+const DEAL_TITLE = /收购|重组|购买资产|股权|并购|标的|控股|入股|控制权|终止/;
+const TARGET_LINE = /(主营|主要产品|核心产品|产品包括|产品主要|主要从事|专注于|专业从事|业务涵盖|主要业务)/;
+const plainName = name => String(name || '').normalize('NFKC').replace(/\s/g, '');
+function targetSnippets(news, bodies, board) {
+  const lines = [];
+  for (const item of news) {
+    const title = plainName(item.title);
+    if (!title.includes(plainName(board.name)) && !title.includes(board.code)) continue;
+    const dealArticle = DEAL_TITLE.test(title);
+    const text = String(bodies?.[item.url]?.text || '').replace(/\s+/g, ' ');
+    for (const line of text.split(/[。！？]/)) {
+      if (!TARGET_LINE.test(line) || !(dealArticle || /标的|收购/.test(line))) continue;
+      const short = line.trim().slice(-220);
+      if (!lines.some(other => other.text.slice(0, 40) === short.slice(0, 40))) lines.push({ from: String(item.title).trim().slice(0, 60), text: short });
+    }
+  }
+  const detail = line => (line.text.match(/、/g) || []).length;
+  return lines.map((line, index) => ({ line, index })).sort((left, right) => detail(right.line) - detail(left.line) || left.index - right.index).slice(0, 5).map(item => item.line);
+}
 
 // 每天的首板（不含北交所、ST）
 function firstBoardsByDay() {
@@ -231,6 +258,15 @@ function vocabularyBefore(date, tradingDays, saved, merge) {
   return [...seen.values()].slice(0, VOCABULARY_MAX);
 }
 
+function commonThemesBefore(date, saved, merge) {
+  const counts = new Map();
+  for (const [day, entry] of Object.entries(saved)) {
+    if (day >= date) continue;
+    for (const theme of new Set((entry.themes || []).map(item => merge(item.theme)))) counts.set(theme, (counts.get(theme) || 0) + 1);
+  }
+  return [...counts].filter(([, count]) => count >= 10).sort((left, right) => right[1] - left[1]).map(([theme]) => theme);
+}
+
 function normalize(parsed, lookup, rejected) {
   const themes = [];
   const byName = new Map();
@@ -276,7 +312,7 @@ async function main() {
   const allDays = firstBoardsByDay();
   const tradingDays = allDays.map(day => day.date);
   const inRange = allDays.filter(day => day.date >= options.start && day.date <= options.end);
-  await fillNews(inRange.flatMap(day => day.boards), cache);
+  if (!options.noFetch) await fillNews(inRange.flatMap(day => day.boards), cache);
   if (options.newsOnly) return;
   const bodies = readJson(path.join(REPORTS_DIR, 'news-body-cache.json'), {});
   const plans = inRange.map(day => {
@@ -288,7 +324,7 @@ async function main() {
     return entry && entry.promptHash === promptHash && entry.model === process.env.MODEL && Boolean(entry.thinking) === options.thinking && entry.inputHash === plan.inputHash;
   };
   // --review-only：第一遍沿用已有结果（提示词改过也不重跑），只跑复看和玄学复看
-  const todo = options.reviewOnly || options.mysticOnly || options.secondOnly ? [] : plans.filter(plan => !isFresh(plan));
+  const todo = options.reviewOnly || options.mysticOnly || options.secondOnly || options.targetOnly ? [] : plans.filter(plan => !isFresh(plan));
   const stockCount = todo.reduce((sum, plan) => sum + plan.input.stocks.length, 0);
   const missing = todo.reduce((sum, plan) => sum + plan.missing, 0);
   const chars = todo.reduce((sum, plan) => sum + JSON.stringify(plan.input).length, 0);
@@ -346,7 +382,7 @@ async function main() {
   // 复看类的一遍（各天互不依赖，并发跑），结果存在 saved[日期][field]，不改第一遍的 themes：
   //   review：第一遍没归进任何题材的首板，看能不能归进当天已有的题材（prompts/theme-events-review.md）
   //   mystic：第一遍只被归进名称玄学题材（东方系、X字辈）的首板，从自己的新闻里找真实催化补一个实质题材（prompts/theme-events-mystic.md，2026-12-13）
-  const runReviewPass = async ({ field, label, promptFile, pickStocks }) => {
+  const runReviewPass = async ({ field, label, promptFile, pickStocks, ownEvent = false, commonNames = false, votes = 1, temperature }) => {
   const reviewSystem = readSystemPrompt(promptFile);
   const reviewHash = hashOf(reviewSystem);
   const reviews = plans.map(plan => {
@@ -357,6 +393,8 @@ async function main() {
     const themes = [...new Map(entry.themes.map(item => [merge(item.theme), { theme: merge(item.theme), event: item.event }])).values()];
     // 近期用过的题材名（今天已有的不重复列），当天没有对应题材时优先沿用
     const vocabulary = vocabularyBefore(plan.date, tradingDays, saved, merge).map(item => item.theme).filter(name => !themes.some(item => item.theme === name));
+    // 市场常用的题材名：这一天之前累计用过 10 天以上的，按次数排（近 30 天的词表里没有时也有得选，少造新名字）
+    if (commonNames) for (const name of commonThemesBefore(plan.date, saved, merge)) if (!vocabulary.includes(name) && !themes.some(item => item.theme === name)) vocabulary.push(name);
     const input = { date: plan.date, themes, vocabulary, news: plan.input.news.filter(item => used.has(item.id)), stocks };
     return { plan, entry, input, inputHash: hashOf(input) };
   }).filter(Boolean);
@@ -378,21 +416,36 @@ async function main() {
       let lastError;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const reply = await callModel(reviewSystem, input, { useSearch: false, thinking: false, maxTokens: 8000 });
-          const parsed = parseReply(reply.text);
-          const assign = [];
-          for (const item of Array.isArray(parsed.assign) ? parsed.assign : []) {
-            const key = plan.lookup.get(String(item.id || '').trim());
-            const theme = merge(String(item.theme || '').trim());
-            const newsIds = (Array.isArray(item.news) ? item.news : []).map(id => plan.lookup.get(String(id))).filter(title => title && !/^\d{6}\|/.test(title)).slice(0, 3);
-            // 编号对得上、有依据新闻；当天已有的题材用当天的催化，新题材用模型给的 event（没给就用依据标题）；一只最多 2 个
-            if (!/^\d{6}\|/.test(key || '') || !theme || !newsIds.length) continue;
-            if (assign.filter(other => other.key === key).length >= 2 || assign.some(other => other.key === key && other.theme === theme)) continue;
-            const event = themeEvents.get(theme) || String(item.event || '').trim() || newsIds[0].slice(0, 30);
-            assign.push({ key, theme, event, newsIds, ...(themeEvents.has(theme) ? {} : { fresh: 1 }) });
+          // votes > 1：同样的输入问几次，归进同一个题材过半才算（同一只票每次问可能归得不一样，靠多数定，不手工改）
+          const rounds = [];
+          const spent = { input: 0, cached: 0, output: 0 };
+          for (let round = 0; round < votes; round++) {
+            const reply = await callModel(reviewSystem, input, { useSearch: false, thinking: false, maxTokens: 8000, temperature });
+            for (const name of Object.keys(spent)) spent[name] += Number(reply.usage[name] || 0);
+            const parsed = parseReply(reply.text);
+            const assign = [];
+            for (const item of Array.isArray(parsed.assign) ? parsed.assign : []) {
+              const key = plan.lookup.get(String(item.id || '').trim());
+              const theme = merge(String(item.theme || '').trim());
+            // 收购标的那一遍要先写清收购方；收购方不是这只票（同一标题里讲了两家、汇总文章）就不算
+            const own = input.stocks.find(stock => stock.id === String(item.id || '').trim())?.name;
+            if (ownEvent && plainName(item.buyer) && !plainName(item.buyer).includes(plainName(own)) && !plainName(own).includes(plainName(item.buyer))) continue;
+              const newsIds = (Array.isArray(item.news) ? item.news : []).map(id => plan.lookup.get(String(id))).filter(title => title && !/^\d{6}\|/.test(title)).slice(0, 3);
+              // 编号对得上、有依据新闻；当天已有的题材用当天的催化，新题材用模型给的 event（没给就用依据标题）；一只最多 2 个
+              if (!/^\d{6}\|/.test(key || '') || !theme || !newsIds.length) continue;
+              if (assign.filter(other => other.key === key).length >= 2 || assign.some(other => other.key === key && other.theme === theme)) continue;
+              if (ownEvent && theme === '并购重组') continue;
+              // ownEvent：催化写它自己的（收购了谁），不套用当天这个题材别的票的催化
+              const event = (!ownEvent && themeEvents.get(theme)) || String(item.event || '').trim() || newsIds[0].slice(0, 30);
+              assign.push({ key, theme, event, newsIds, ...(themeEvents.has(theme) ? {} : { fresh: 1 }) });
+            }
+            rounds.push(assign);
           }
-          entry[field] = { ...base, assign, usage: reply.usage };
-          for (const field of Object.keys(usage)) usage[field] += Number(reply.usage[field] || 0);
+          const sameVote = (left, right) => left.key === right.key && left.theme === right.theme;
+          const assign = rounds.flat().filter((item, index, all) => all.findIndex(other => sameVote(other, item)) === index
+            && rounds.filter(list => list.some(other => sameVote(other, item))).length * 2 > votes);
+          entry[field] = { ...base, assign, usage: spent };
+          for (const field of Object.keys(usage)) usage[field] += Number(spent[field] || 0);
           reviewAssigned += new Set(assign.map(item => item.key)).size;
           lastError = null;
           break;
@@ -410,7 +463,7 @@ async function main() {
   }));
   if (reviewTodo.length) console.log(`${label}共补进 ${reviewAssigned} 只`);
   };
-  if (!options.mysticOnly && !options.secondOnly) await runReviewPass({
+  if (!options.mysticOnly && !options.secondOnly && !options.targetOnly) await runReviewPass({
     field: 'review',
     label: '复看',
     promptFile: REVIEW_PROMPT_FILE,
@@ -419,7 +472,7 @@ async function main() {
       return plan.input.stocks.filter(stock => !grouped.has(plan.lookup.get(stock.id)));
     },
   });
-  if (!options.secondOnly) await runReviewPass({
+  if (!options.secondOnly && !options.targetOnly) await runReviewPass({
     field: 'mystic',
     label: '玄学复看',
     promptFile: MYSTIC_PROMPT_FILE,
@@ -456,7 +509,7 @@ async function main() {
     return titles;
   };
   let secondNoJudge = 0;
-  if (!options.mysticOnly) await runReviewPass({
+  if (!options.mysticOnly && !options.targetOnly) await runReviewPass({
     field: 'second',
     label: '并购重组复看',
     promptFile: SECOND_PROMPT_FILE,
@@ -479,6 +532,31 @@ async function main() {
     },
   });
   if (secondNoJudge) console.log(`并购重组复看：另有 ${secondNoJudge} 只只归了并购重组、但没有新闻判断结果，没送`);
+  if (!options.mysticOnly && !options.secondOnly) await runReviewPass({
+    field: 'target',
+    label: '收购标的归题材',
+    promptFile: TARGET_PROMPT_FILE,
+    ownEvent: true,
+    commonNames: true,
+    votes: 3,
+    temperature: 0, // 同样的材料每次答案要一样：默认温度下粤宏远A 2026-11-12 投 8 次票有 2 次归不出机器人
+    pickStocks: (plan, entry) => {
+      const themesOf = new Map();
+      const add = (key, theme) => themesOf.set(key, new Set([...(themesOf.get(key) || []), merge(theme)]));
+      for (const item of entry.themes) for (const stock of item.stocks) add(stock.key, item.theme);
+      for (const field of ['review', 'mystic', 'second']) for (const item of entry[field]?.assign || []) add(item.key, item.theme);
+      return plan.input.stocks.flatMap(stock => {
+        const key = plan.lookup.get(stock.id);
+        const themes = themesOf.get(key);
+        if (!themes || themes.size !== 1 || !themes.has('并购重组')) return [];
+        const board = plan.boards.find(item => item.key === key);
+        const target = targetSnippets(cache[key]?.news || [], bodies, board);
+        // 收购、重组的标题都给（含终止、问询），由模型判断这笔交易还在不在、和今天有没有关系
+        const news = stock.news.filter(id => DEAL_TITLE.test(plan.lookup.get(id))).slice(0, 10);
+        return target.length && news.length ? [{ id: stock.id, name: stock.name, news, target }] : [];
+      });
+    },
+  });
   save();
   const cost = price => (usage.cached * price.cached + usage.input * price.input + usage.output * price.output) / 1e6;
   const totalInput = usage.input + usage.cached;
